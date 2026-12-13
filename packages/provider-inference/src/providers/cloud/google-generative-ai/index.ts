@@ -1,10 +1,12 @@
 import type { ChatRequestOptions } from '../../../types'
 
-import { createGoogleGenerativeAI } from '@xsai-ext/providers/create'
+import googleData from '@xsai-ext/providers-data/google'
+
 import { z } from 'zod'
 
 import { ProviderValidationCheck } from '../../../types'
 import { createOpenAICompatibleValidators } from '../../../validators'
+import { createCatalogProvider } from '../../../xsai'
 import { defineProvider } from '../../registry'
 
 const googleGenerativeConfigSchema = z.object({
@@ -44,17 +46,12 @@ export const providerGoogleGenerativeAI = defineProvider<GoogleGenerativeConfig,
     }),
   }),
   createProvider(config) {
-    const provider = createGoogleGenerativeAI(config.apiKey, config.baseUrl)
-    return {
-      ...provider,
-      chat(model: string, options?: ChatRequestOptions) {
-        const request = provider.chat(model)
-        if (!options?.reasoning)
-          return request
-
-        return { ...request, reasoningEffort: options.reasoning === 'enabled' ? 'medium' : 'none' }
-      },
-    }
+    return createCatalogProvider(googleData, {
+      apiKey: config.apiKey,
+      baseURL: config.baseUrl ?? 'https://generativelanguage.googleapis.com/v1beta/openai/',
+      reasoningEffort: (_model: string, options?: ChatRequestOptions) =>
+        options?.reasoning ? (options.reasoning === 'enabled' ? 'medium' : 'none') : undefined,
+    })
   },
 
   validationRequiredWhen(config) {

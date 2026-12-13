@@ -1,5 +1,5 @@
 import type { ResolvedArtistryConfig } from '@proj-airi/stage-ui/stores/modules/artistry'
-import type { Tool } from '@xsai/shared-chat'
+import type { ExecutableTool, JSONSchema7 } from '@xsai/text'
 import type { JsonSchema } from 'xsschema'
 
 import { defineInvoke } from '@moeru/eventa'
@@ -8,7 +8,7 @@ import { artistryGenerateHeadless, errorMessageFromValue } from '@proj-airi/stag
 import { useBackgroundStore } from '@proj-airi/stage-ui/stores/background'
 import { useAiriCardStore } from '@proj-airi/stage-ui/stores/modules/airi-card'
 import { resolveArtistryConfigFromStore, useArtistryStore } from '@proj-airi/stage-ui/stores/modules/artistry'
-import { rawTool } from '@xsai/tool'
+import { tool } from '@xsai/text'
 
 import { widgetsAdd } from '../../../../shared/eventa'
 
@@ -225,12 +225,13 @@ async function executeImageJournalAction(params: any) {
   return 'No action performed.'
 }
 
-const tools: Promise<Tool>[] = [
-  Promise.resolve(rawTool({
+const tools: Promise<ExecutableTool>[] = [
+  Promise.resolve(tool({
     name: 'image_journal',
     description: 'Manage AI-generated images. Use "create" to generate and display images. An optional "mode" (inline, widget, bg, bg_widget) can override the default character routing preference. Use "apply" to switch to an existing image from the journal.',
     execute: params => executeImageJournalAction(params),
-    parameters: imageJournalParams,
+    inputSchema: imageJournalParams as JSONSchema7,
+    strict: true,
   })),
 ]
 

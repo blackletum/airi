@@ -155,7 +155,7 @@ export const useTamagotchiMcpToolsStore = defineStore('tamagotchi-mcp-tools', ()
       callTool: async (payload, options) => {
         const attribution = options?.attribution
         const requestId = attribution ? requests.get(keyOf(attribution.sessionId, attribution.turnId)) : undefined
-        const signal = options?.abortSignal
+        const signal = options?.signal
         if (requestId && signal) {
           if (signal.aborted) {
             await cancelRequest({ requestId })
@@ -203,7 +203,7 @@ export const useTamagotchiMcpToolsStore = defineStore('tamagotchi-mcp-tools', ()
     llmToolsStore.addTools(...tools.map(tool => ({
       ...tool,
       icon: TOOL_ICONS.mcp,
-      id: `${toolIdPrefix}${tool.function.name}`,
+      id: `${toolIdPrefix}${tool.name}`,
     } satisfies ExecutableTool)))
   }
 

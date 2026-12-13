@@ -60,6 +60,7 @@ export type {
 } from './runtime/response-categoriser'
 export { mergeLoadedSessionMessages } from './session/merge-loaded-session-messages'
 export type {
+  AssistantMessage,
   ChatAssistantMessage,
   ChatChoice,
   ChatFailure,
@@ -77,10 +78,23 @@ export type {
   ChatSlicesToolContent,
   ChatStreamEvent,
   ChatStreamEventContext,
+  ChatToolCall,
   ChatToolReference,
+  CommonContentPart,
+  CompletionToolCall,
   ContextMessage,
+  DeveloperMessage,
   ErrorMessage,
+  FileContentPart,
+  ImageContentPart,
+  InputAudioContentPart,
+  Message,
+  RefusalContentPart,
   StreamingAssistantMessage,
+  SystemMessage,
+  TextContentPart,
+  ToolMessage,
+  UserMessage,
 } from './types/chat'
 
 export type {

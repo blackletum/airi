@@ -2,6 +2,7 @@ import type { GenerationProvider } from '@proj-airi/provider-inference'
 
 import en from '@proj-airi/i18n/locales/en'
 
+import { chat as createChatModel } from '@xsai/text-chat'
 import { createPinia, disposePinia } from 'pinia'
 import { afterEach, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-vue'
@@ -78,7 +79,7 @@ it('captures the direct ingest session, provider, and supplement before waiting 
   const catalog = Promise.withResolvers<undefined>()
   vi.spyOn(useStickersStore(pinia), 'selectCatalogForReply').mockReturnValue(catalog.promise)
   const provider: GenerationProvider = {
-    generation: model => ({ protocol: 'chat-completions', config: { model, baseURL: 'https://example.com/' } }),
+    generation: model => ({ protocol: 'chat-completions', model: createChatModel({ model, baseURL: 'https://example.com/' }), config: { model, baseURL: 'https://example.com/' } }),
   }
   const stream = vi.spyOn(useLLM(pinia), 'stream').mockImplementation(async (_model, _provider, _context, options) => {
     await options?.onStreamEvent?.({ type: 'text-delta', text: 'Original reply' })
@@ -117,7 +118,7 @@ it.each(['cancel', 'cleanup', 'delete', 'direct-delete'] as const)('cancels dire
   const catalog = Promise.withResolvers<undefined>()
   vi.spyOn(useStickersStore(pinia), 'selectCatalogForReply').mockReturnValue(catalog.promise)
   const provider: GenerationProvider = {
-    generation: model => ({ protocol: 'chat-completions', config: { model, baseURL: 'https://example.com/' } }),
+    generation: model => ({ protocol: 'chat-completions', model: createChatModel({ model, baseURL: 'https://example.com/' }), config: { model, baseURL: 'https://example.com/' } }),
   }
   const stream = vi.spyOn(useLLM(pinia), 'stream')
   const pending = chat.ingest('Cancelled request', { model: 'test-model', chatProvider: provider }, sessionId)
@@ -164,7 +165,7 @@ it('preserves sticker eligibility across provider startup and resamples only for
   const sample = vi.spyOn(stickers, 'selectCatalogForReply')
   vi.spyOn(Math, 'random').mockReturnValue(0.75)
   const provider: GenerationProvider = {
-    generation: model => ({ protocol: 'chat-completions', config: { model, baseURL: 'https://example.com/' } }),
+    generation: model => ({ protocol: 'chat-completions', model: createChatModel({ model, baseURL: 'https://example.com/' }), config: { model, baseURL: 'https://example.com/' } }),
   }
   const startup = Promise.withResolvers<GenerationProvider>()
   const resolveProvider = vi.spyOn(consciousness, 'getChatProviderInstance').mockReturnValue(startup.promise)
@@ -210,7 +211,7 @@ it('freezes names, emotion tags, and image versions for active and queued replie
   stickers.enabled = true
   stickers.frequency = 100
   const provider: GenerationProvider = {
-    generation: model => ({ protocol: 'chat-completions', config: { model, baseURL: 'https://example.com/' } }),
+    generation: model => ({ protocol: 'chat-completions', model: createChatModel({ model, baseURL: 'https://example.com/' }), config: { model, baseURL: 'https://example.com/' } }),
   }
   vi.spyOn(consciousness, 'getChatProviderInstance').mockResolvedValue(provider)
   const release = Promise.withResolvers<void>()

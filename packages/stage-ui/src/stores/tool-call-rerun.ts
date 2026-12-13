@@ -1,4 +1,5 @@
-import type { Tool } from '@xsai/shared-chat'
+import type { CommonContentPart } from '@proj-airi/core-agent'
+import type { ExecutableTool, Tool, ToolExecuteOptions } from '@xsai/text'
 
 import type { ChatAssistantMessage, ChatHistoryItem, ChatSlicesToolCallResult } from '../types/chat'
 
@@ -62,7 +63,32 @@ interface ExecuteToolCallRerunOptions<TToolset extends string = string> {
 }
 
 type ToolCallResultInput = Omit<ChatSlicesToolCallResult, 'type'>
-type ToolExecuteOptions = NonNullable<Parameters<Tool['execute']>[1]>
+
+/** The execution options of a rerun. They also carry the AIRI history that a tool may read. */
+interface RerunExecuteOptions extends ToolExecuteOptions {
+  messages: ChatHistoryItem[]
+}
+
+/**
+ * Converts a tool result into the stored history shape.
+ *
+ * `@xsai/text` image parts become AIRI `image_url` parts. A result in any other shape is JSON text.
+ *
+ * @example
+ * normalizeToolResult([{ type: 'image', data: 'data:image/png;base64,aW1hZ2U=' }])
+ * // => [{ type: 'image_url', image_url: { url: 'data:image/png;base64,aW1hZ2U=' } }]
+ */
+function normalizeToolResult(result: unknown): string | CommonContentPart[] {
+  if (typeof result === 'string')
+    return result
+  if (!Array.isArray(result))
+    return JSON.stringify(result)
+  return result.map((part): CommonContentPart => {
+    if (typeof part === 'object' && part !== null && 'type' in part && part.type === 'image' && 'data' in part)
+      return { type: 'image_url', image_url: { url: String(part.data) } }
+    return part as CommonContentPart
+  })
+}
 
 function findInvocation(message: ChatAssistantMessage, callId: string, invocationId?: string) {
   const candidates = message.generationTranscript?.rounds.flatMap((round, roundIndex) =>
@@ -167,8 +193,8 @@ export async function executeToolCallRerun<TToolset extends string = string>(
   })
 
   const tools = await options.resolveTools()
-  const tool = tools.find(candidate => toolNameFrom(candidate) === payload.toolName)
-  if (tool == null) {
+  const tool = tools.find(candidate => toolNameFrom(candidate) === payload.toolName) as ExecutableTool | undefined
+  if (tool == null || !tool.execute) {
     return replaceTargetMessage({
       id: payload.toolCallId,
       isError: true,
@@ -187,25 +213,19 @@ export async function executeToolCallRerun<TToolset extends string = string>(
 
   try {
     // NOTICE:
-    // Re-run tools receive AIRI's original chat history so runtime tools can
-    // inspect the same context the UI is updating. xsai types narrow
-    // `messages` to provider `Message[]`, while AIRI history can also contain
-    // local-only `error` entries. Keep the cast at this boundary instead of
-    // filtering messages and silently changing the tool's context.
-    // Removal condition: xsai exposes a tool execution context type that can
-    // accept runtime-owned message envelopes.
-    const executeOptions: ToolExecuteOptions = {
-      toolCallId: payload.toolCallId,
+    // Rerun tools receive AIRI history, which can contain local-only `error` entries.
+    // `@xsai/text` options carry only `callId` and `signal`. Filtering would change tool context.
+    // Source/context: this rerun boundary.
+    // Removal condition: `@xsai/text` accepts runtime-owned message envelopes in options.
+    const executeOptions: RerunExecuteOptions = {
+      callId: payload.toolCallId,
       messages,
-    } as ToolExecuteOptions
+    }
     const result = await tool.execute(parsedArgs.value, executeOptions)
-    const normalizedResult = typeof result === 'string' || Array.isArray(result)
-      ? result
-      : JSON.stringify(result)
 
     return replaceTargetMessage({
       id: payload.toolCallId,
-      result: normalizedResult,
+      result: normalizeToolResult(result),
     })
   }
   catch (error) {

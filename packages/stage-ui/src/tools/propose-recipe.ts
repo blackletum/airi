@@ -1,11 +1,11 @@
 import type { DecisionAction, Recipe } from '@proj-airi/core-agent'
-import type { Tool } from '@xsai/shared-chat'
+import type { ExecutableTool, JSONSchema7 } from '@xsai/text'
 import type { InferOutput } from 'valibot'
 
 import type { ApprovalRequest, ApprovalRow, ApprovalText } from './approval'
 
 import { MODEL_DECIDES_STEPS } from '@proj-airi/core-agent'
-import { rawTool } from '@xsai/tool'
+import { tool } from '@xsai/text'
 import { array, boolean, description, maxLength, minLength, nullable, picklist, pipe, safeParse, strictObject, string, summarize } from 'valibot'
 import { toJsonSchema } from 'xsschema'
 
@@ -165,15 +165,18 @@ interface CreateProposeRecipeToolOptions {
  * Creates the tool that lets a conversation run save a recipe the owner asked for.
  * The caller offers it only to owner-private runs. Each call shows the recipe on an approval card and waits for the owner.
  */
-export async function createProposeRecipeTool(options: CreateProposeRecipeToolOptions): Promise<Tool[]> {
-  const parameters = await toJsonSchema(proposeRecipeParameters)
+export async function createProposeRecipeTool(options: CreateProposeRecipeToolOptions): Promise<ExecutableTool[]> {
+  const parameters = await toJsonSchema(proposeRecipeParameters) as JSONSchema7
 
   return [
-    rawTool({
+    tool({
       name: PROPOSE_RECIPE_TOOL_NAME,
       description: PROPOSE_RECIPE_DESCRIPTION,
-      parameters,
-      execute: async (rawInput, { toolCallId, abortSignal }) => {
+      inputSchema: parameters,
+      strict: true,
+      execute: async (rawInput, executeOptions) => {
+        const toolCallId = executeOptions?.callId ?? ''
+        const abortSignal = executeOptions?.signal
         const parsed = safeParse(proposeRecipeParameters, rawInput)
         // Some providers do not enforce the schema, so the model learns which field to fix.
         if (!parsed.success)

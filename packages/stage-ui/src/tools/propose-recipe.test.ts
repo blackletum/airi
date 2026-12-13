@@ -30,7 +30,7 @@ async function proposeWith(input: unknown, decision: ApprovalDecision = { approv
   const [tool] = await createProposeRecipeTool({ propose, approve, discard, watchProposal })
   const toolCallId = `call-${++calls}`
   let done = false
-  const running = Promise.resolve(tool!.execute(input, { messages: [], toolCallId })).finally(() => done = true)
+  const running = Promise.resolve(tool!.execute(input, { callId: toolCallId })).finally(() => done = true)
   const answered = () => done
   // A proposal that fits starts to wait on its card. One that does not returns at once.
   while (!answered() && approvalStates.get(toolCallId)?.status !== 'waiting')
@@ -62,7 +62,7 @@ describe('recipe proposal tool', () => {
       background: false,
     })
 
-    expect(tool.function.name).toBe(PROPOSE_RECIPE_TOOL_NAME)
+    expect(tool.name).toBe(PROPOSE_RECIPE_TOOL_NAME)
     expect(proposals).toEqual([{
       name: 'Summarize context',
       description: 'When the owner asks for a recap.',
@@ -147,7 +147,7 @@ describe('recipe proposal tool', () => {
   // Strict function calling rejects a schema whose objects leave a property out of `required`.
   it('declares every property as required, with null for values that do not apply', async () => {
     const { tool } = await proposeWith({})
-    const parameters = tool.function.parameters as { required: string[], properties: Record<string, unknown>, additionalProperties: boolean }
+    const parameters = tool.inputSchema.schema as { required: string[], properties: Record<string, unknown>, additionalProperties: boolean }
 
     expect(parameters.required.sort()).toEqual(Object.keys(parameters.properties).sort())
     expect(parameters.additionalProperties).toBe(false)

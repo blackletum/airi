@@ -79,7 +79,7 @@ const calls = computed(() => {
       name: title ? t(title.key, title.params ?? {}) : toolDisplayName(item.toolCall.toolName),
       // A widget title already says the state of the call.
       titled: Boolean(title),
-      icon: toolIconOf(item.toolCall.toolName, llmTools.tools.findLast(tool => tool.function.name === item.toolCall.toolName)?.icon),
+      icon: toolIconOf(item.toolCall.toolName, llmTools.tools.findLast(tool => tool.name === item.toolCall.toolName)?.icon),
       iconStyle: iconMask ? { '--un-icon': iconMask } : undefined,
       state,
       result: result?.result,

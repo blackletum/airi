@@ -1,5 +1,6 @@
 import type { SpeechOutput, TurnRef } from '@proj-airi/core-agent'
-import type { SpeechProvider, SpeechProviderWithExtraOptions } from '@xsai-ext/providers/utils'
+import type { SpeechProvider } from '@proj-airi/provider-inference'
+import type { SpeechModelOptions } from '@xsai/audio'
 import type {} from 'pinia-plugin-synced'
 
 import type { AiriExtension } from '../../types/airiCard'
@@ -8,7 +9,7 @@ import type { VoiceCatalogConfiguration, VoiceCatalogIdentity, VoiceInfo } from 
 import { errorMessageFrom } from '@moeru/std'
 import { useLocalStorageManualReset } from '@proj-airi/stage-shared/composables'
 import { refManualReset } from '@vueuse/core'
-import { generateSpeech } from '@xsai/generate-speech'
+import { generateSpeech } from '@xsai/audio'
 import { isEqual } from 'es-toolkit'
 import { defineStore, getActivePinia, storeToRefs } from 'pinia'
 import { computed, hasInjectionContext, inject, onScopeDispose, toRaw, watch } from 'vue'
@@ -93,6 +94,51 @@ export function speechFieldsKeyOf(fields: readonly MissingSpeechField[]): 'model
   if (voice)
     return 'voice'
   return undefined
+}
+
+const SPEECH_OUTPUT_FORMATS = ['aac', 'flac', 'mp3', 'opus', 'pcm', 'wav'] as const
+
+/**
+ * Projects one provider config onto the xsAI v1 speech request.
+ * Transport and selection fields stay out of the request body.
+ * A nested `extraBody` object flattens into body fields.
+ * `speed`, `instructions`, and `outputFormat` also map to `providerOptions.speech`.
+ */
+export function toSpeechRequestOptions(config: Record<string, unknown>): {
+  extraOptions: Record<string, unknown>
+  providerOptions?: SpeechModelOptions['providerOptions']
+} {
+  const {
+    apiKey: _apiKey,
+    baseUrl: _baseUrl,
+    baseURL: _baseURL,
+    extraBody,
+    model: _model,
+    voice: _voice,
+    ...rest
+  } = config
+  const nested = extraBody && typeof extraBody === 'object' && !Array.isArray(extraBody)
+    ? extraBody as Record<string, unknown>
+    : {}
+  const speed = typeof rest.speed === 'number' ? rest.speed : undefined
+  const instructions = typeof rest.instructions === 'string' ? rest.instructions : undefined
+  const outputFormat = typeof rest.outputFormat === 'string'
+    && (SPEECH_OUTPUT_FORMATS as readonly string[]).includes(rest.outputFormat)
+    ? rest.outputFormat as typeof SPEECH_OUTPUT_FORMATS[number]
+    : undefined
+
+  return {
+    extraOptions: { ...rest, ...nested },
+    providerOptions: speed !== undefined || instructions !== undefined || outputFormat !== undefined
+      ? {
+          speech: {
+            ...(instructions !== undefined ? { instructions } : {}),
+            ...(outputFormat !== undefined ? { outputFormat } : {}),
+            ...(speed !== undefined ? { speed } : {}),
+          },
+        }
+      : undefined,
+  }
 }
 
 interface SpeechInputOptions {
@@ -658,7 +704,7 @@ export const useSpeechStore = defineStore('speech', () => {
    * @returns ArrayBuffer containing the audio data
    */
   async function speech(
-    provider: SpeechProvider | SpeechProviderWithExtraOptions<string, Record<string, unknown>>,
+    provider: SpeechProvider,
     model: string,
     input: string,
     voice: string,
@@ -675,15 +721,16 @@ export const useSpeechStore = defineStore('speech', () => {
       || activeSpeechProvider.value === OFFICIAL_SPEECH_STREAMING_PROVIDER_ID
       ? withAiriTtsAnalytics(providerConfig, analytics)
       : providerConfig
-    const response = await generateSpeech({
-      ...provider.speech(model, requestProviderConfig),
+    const { extraOptions, providerOptions } = toSpeechRequestOptions(requestProviderConfig)
+    const blob = await generateSpeech(provider.speech(model, extraOptions), {
       input,
+      providerOptions,
+      signal,
       voice,
-      abortSignal: signal,
     })
 
     signal.throwIfAborted()
-    return response
+    return blob.arrayBuffer()
   }
 
   /** Captures one response's provider, voice, model, and settings before any asynchronous work. */
@@ -727,7 +774,7 @@ export const useSpeechStore = defineStore('speech', () => {
     }
     if (!model || !voiceId)
       throw new Error('Speech requires a model and voice')
-    const provider = providersStore.getProviderInstance<SpeechProviderWithExtraOptions<string, Record<string, unknown>>>(providerId)
+    const provider = providersStore.getProviderInstance<SpeechProvider>(providerId)
     return { ...output, language, synthesize: async (request, signal) => {
       signal = AbortSignal.any([signal, synthesisSignal])
       signal.throwIfAborted()
@@ -735,24 +782,27 @@ export const useSpeechStore = defineStore('speech', () => {
       signal.throwIfAborted()
       const input = voice && useSSML && canUseSSML ? generateSSML(request.text, voice, { ...config, pitch: pitchValue }) : request.text
       const settings = providerId === OFFICIAL_SPEECH_PROVIDER_ID
-        ? { ...config, extraBody: { ...(config.extraBody as Record<string, unknown> | undefined), airi_analytics: { trigger: 'auto', source: 'chat_auto_tts', voice_type: voiceType, turn_id: turn.turnId } } }
+        ? { ...config, airi_analytics: { trigger: 'auto', source: 'chat_auto_tts', voice_type: voiceType, turn_id: turn.turnId } }
         : config
-      const audio = await generateSpeech({ ...client.speech(model, settings), input, voice: voiceId, abortSignal: signal })
+      const { extraOptions, providerOptions } = toSpeechRequestOptions(settings)
+      const blob = await generateSpeech(client.speech(model, extraOptions), {
+        input,
+        providerOptions,
+        signal,
+        voice: voiceId,
+      })
       signal.throwIfAborted()
-      return new Blob([audio])
+      return blob
     } }
   }
 
   function withAiriTtsAnalytics(
-    providerConfig: Record<string, any>,
+    providerConfig: Record<string, unknown>,
     analytics: SpeechAnalytics,
-  ): Record<string, any> {
+  ): Record<string, unknown> {
     return {
       ...providerConfig,
-      extraBody: {
-        ...(providerConfig.extraBody as Record<string, unknown> | undefined),
-        airi_analytics: analytics,
-      },
+      airi_analytics: analytics,
     }
   }
 

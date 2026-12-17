@@ -777,6 +777,8 @@ export const electronAppQuit = defineInvokeEventa<void>('eventa:invoke:electron:
  * `electron-builder -c.extraMetadata.version`. Screens that show the app version use this value.
  */
 export const electronAppGetVersion = defineInvokeEventa<string>('eventa:invoke:electron:app:get-version')
+/** Reloads every open Electron renderer window so all windows boot cleanly on a newly selected local profile. */
+export const electronAppReloadWindows = defineInvokeEventa<void>('eventa:invoke:electron:app:reload-windows')
 /** Whether the app runs on the Wayland Ozone backend, where Electron cannot read the cursor position reliably. */
 export const electronAppIsWayland = defineInvokeEventa<boolean>('eventa:invoke:electron:app:is-wayland')
 /**

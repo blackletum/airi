@@ -32,6 +32,7 @@ import { captureAnalyticsEvent } from '../../libs/product-signals'
 import { SERVER_URL } from '../../libs/server'
 import { useAuthStore } from '../auth'
 import { useAiriCardStore } from '../modules/airi-card'
+import { useProfilesStore } from '../profiles'
 import { useSyncPreferencesStore } from '../sync-preferences'
 import { staysLocal } from './session-locality'
 import { characterMembersOfMeta } from './session-members'
@@ -75,7 +76,9 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   // A watcher or an await runs outside the setup of this store. The active
   // Pinia can then be another one, so keep the Pinia that owns this store.
   const pinia = getActivePinia()
-  const { userId, token: authToken, authMode, isAuthenticated } = storeToRefs(useAuthStore())
+  const authStore = useAuthStore()
+  const { userId, token: authToken, authMode, isAuthenticated } = storeToRefs(authStore)
+  const profilesStore = useProfilesStore()
   const syncPreferences = useSyncPreferencesStore()
   /** Chats sync only while this switch is on. While it is off, the outbox and the tombstones keep the changes for a later sync. */
   const chatSyncEnabled = computed(() => syncPreferences.isEnabled('characters'))
@@ -1347,6 +1350,12 @@ export const useChatSessionStore = defineStore('chat-session', () => {
         console.info('[chat-sync] reconcile skipped: chat sync is off on this device')
         return
       }
+      if (!authStore.isSessionVerified || !profilesStore.canSyncAccount(currentUserId))
+        return
+      if (!await profilesStore.ensureAccountProfile(currentUserId, authStore.user?.name || authStore.user?.email))
+        return
+      if (isStaleEpoch())
+        return
 
       console.info('[chat-sync] reconcile start', { userId: currentUserId, serverUrl: SERVER_URL })
       const mapper = getCloudMapper()
@@ -1621,6 +1630,8 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       console.info('[chat-sync] WS skipped: chat sync is off on this device')
       return
     }
+    if (!authStore.isSessionVerified || !profilesStore.canSyncAccount(getCurrentUserId()))
+      return
     if (wsClient)
       return
 

@@ -14,6 +14,7 @@ import { browserAuthorizationHandler, registerAuthorizationHandler, registerAuth
 import { registerFeatureFlagClientVersionProvider } from '@proj-airi/stage-ui/libs/feature-flags'
 import { piniaPluginTracing, setupSynced } from '@proj-airi/stage-ui/libs/pinia'
 import { configureAnalyticsAdapter, startErrorReporting } from '@proj-airi/stage-ui/libs/product-signals'
+import { registerProfileReloadHandler } from '@proj-airi/stage-ui/libs/profiles'
 import { settingsSearch } from '@proj-airi/stage-ui/libs/settings-search'
 import { useSettingsAnalytics } from '@proj-airi/stage-ui/stores/settings/analytics'
 import { MotionPlugin } from '@vueuse/motion'
@@ -25,7 +26,7 @@ import { handleHotUpdate, routes } from 'vue-router/auto-routes'
 
 import App from './App.vue'
 
-import { electronAppGetVersion, electronWindowBackdropUpdate } from '../shared/eventa'
+import { electronAppGetVersion, electronAppReloadWindows, electronWindowBackdropUpdate } from '../shared/eventa'
 import { nestFullscreenSurfaces } from './components/fullscreen/surfaces'
 import { createWindowBackdropHost } from './composables/window-backdrop'
 import { createElectronMainAuthBackend } from './libs/electron-auth-backend'
@@ -60,6 +61,8 @@ registerAuthorizationHandler(browserAuthorizationHandler)
 registerAuthSessionBackend(createElectronMainAuthBackend(getElectronEventaContext()))
 const getDesktopAppVersion = useElectronEventaInvoke(electronAppGetVersion)
 registerFeatureFlagClientVersionProvider(() => getDesktopAppVersion())
+const reloadDesktopWindows = useElectronEventaInvoke(electronAppReloadWindows)
+registerProfileReloadHandler(() => reloadDesktopWindows())
 
 // The settings search lists only what these modules hold. Each module decides at runtime whether it is on.
 for (const [name, source] of Object.entries({

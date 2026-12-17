@@ -13,6 +13,7 @@ import { trackButtonPlugin } from '@proj-airi/stage-ui/directives/track-button'
 import { browserAuthorizationHandler, registerAuthorizationHandler, registerAuthSessionBackend } from '@proj-airi/stage-ui/libs/auth'
 import { piniaPluginTracing, setupSynced } from '@proj-airi/stage-ui/libs/pinia'
 import { configureAnalyticsAdapter, startErrorReporting } from '@proj-airi/stage-ui/libs/product-signals'
+import { registerProfileReloadHandler } from '@proj-airi/stage-ui/libs/profiles'
 import { IS_WEB_BFF_AUTH } from '@proj-airi/stage-ui/libs/server'
 import { settingsSearch } from '@proj-airi/stage-ui/libs/settings-search'
 import { useSettingsAnalytics } from '@proj-airi/stage-ui/stores/settings/analytics'
@@ -46,6 +47,7 @@ if (useWebBffAuth)
   registerAuthSessionBackend(createWebBffAuthBackend())
 else
   registerAuthorizationHandler(browserAuthorizationHandler)
+registerProfileReloadHandler(() => window.location.reload())
 
 // The settings search lists only what these modules hold. Each module decides at runtime whether it is on.
 for (const [name, source] of Object.entries({

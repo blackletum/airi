@@ -16,6 +16,7 @@ import { browserAuthorizationHandler, registerAuthorizationHandler } from '@proj
 import { registerFeatureFlagClientVersionProvider } from '@proj-airi/stage-ui/libs/feature-flags'
 import { setupSynced } from '@proj-airi/stage-ui/libs/pinia'
 import { configureAnalyticsAdapter, startErrorReporting } from '@proj-airi/stage-ui/libs/product-signals'
+import { registerProfileReloadHandler } from '@proj-airi/stage-ui/libs/profiles'
 import { settingsSearch } from '@proj-airi/stage-ui/libs/settings-search'
 import { useSettingsAnalytics } from '@proj-airi/stage-ui/stores/settings/analytics'
 import { MotionPlugin } from '@vueuse/motion'
@@ -67,6 +68,7 @@ if (Capacitor.isNativePlatform()) {
 else {
   registerAuthorizationHandler(browserAuthorizationHandler)
 }
+registerProfileReloadHandler(() => window.location.reload())
 
 // The settings search lists only what these modules hold. Each module decides at runtime whether it is on.
 for (const [name, source] of Object.entries(settingsSearchModules))

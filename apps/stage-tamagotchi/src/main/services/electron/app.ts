@@ -5,10 +5,10 @@ import { env } from 'node:process'
 import { activeBundle } from '@ergosphere-it/electron/main'
 import { defineInvokeHandler } from '@moeru/eventa'
 import { createContext } from '@moeru/eventa/adapters/electron/main'
-import { app, ipcMain, shell } from 'electron'
+import { app, BrowserWindow as ElectronBrowserWindow, ipcMain, shell } from 'electron'
 import { isLinux, isMacOS, isWindows } from 'std-env'
 
-import { electron, electronAppGetVersion, electronAppIsWayland, electronAppOpenUserDataFolder, electronAppQuit } from '../../../shared/eventa'
+import { electron, electronAppGetVersion, electronAppIsWayland, electronAppOpenUserDataFolder, electronAppQuit, electronAppReloadWindows } from '../../../shared/eventa'
 import { resolveIsWayland } from '../../app/ozone'
 
 export function createAppService(params: { context: ReturnType<typeof createContext>['context'], window: BrowserWindow }) {
@@ -29,6 +29,12 @@ export function createAppService(params: { context: ReturnType<typeof createCont
     return { path }
   })
   defineInvokeHandler(params.context, electronAppQuit, () => app.quit())
+  defineInvokeHandler(params.context, electronAppReloadWindows, () => {
+    for (const window of ElectronBrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed())
+        window.webContents.reload()
+    }
+  })
 }
 
 /**

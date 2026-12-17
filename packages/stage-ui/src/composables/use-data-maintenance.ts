@@ -31,6 +31,7 @@ import { usePhotonStore } from '../stores/modules/photon'
 import { useSpeechStore } from '../stores/modules/speech'
 import { useWebSearchStore } from '../stores/modules/web-search'
 import { useOnboardingStore } from '../stores/onboarding'
+import { useProfilesStore } from '../stores/profiles'
 import { useProviderStore } from '../stores/providers/provider'
 import { useRecipesStore } from '../stores/recipes'
 import { useSettings, useSettingsAudioDevice } from '../stores/settings'
@@ -124,6 +125,7 @@ export function useDataMaintenance() {
   const recipesStore = useRecipesStore()
   const voiceprintStore = useVoiceprintStore()
   const trashStore = useTrashStore()
+  const profilesStore = useProfilesStore()
 
   async function deleteAllModels() {
     await displayModelsStore.resetDisplayModels()
@@ -188,6 +190,7 @@ export function useDataMaintenance() {
     await resetSettingsState()
     await trashStore.resetState()
     await clearSherpawModelAssets()
+    await profilesStore.resetAllProfiles()
   }
 
   async function resetDesktopApplicationState() {

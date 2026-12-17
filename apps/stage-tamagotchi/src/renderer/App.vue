@@ -28,6 +28,7 @@ import { useVisionStore } from '@proj-airi/stage-ui/stores/modules/vision'
 import { useOnboardingStore } from '@proj-airi/stage-ui/stores/onboarding'
 import { usePerfTracerBridgeStore } from '@proj-airi/stage-ui/stores/perf-tracer-bridge'
 import { listProvidersForPluginHost, shouldPublishPluginHostCapabilities } from '@proj-airi/stage-ui/stores/plugin-host-capabilities'
+import { useProfilesStore } from '@proj-airi/stage-ui/stores/profiles'
 import { useSettings, useSettingsAudioDevice } from '@proj-airi/stage-ui/stores/settings'
 import { useSettingsStageModel } from '@proj-airi/stage-ui/stores/settings/stage-model'
 import { useTheme } from '@proj-airi/ui'
@@ -170,6 +171,7 @@ const stopLeadershipListener = syncedPinia.onLeadershipChange((isLeader) => {
 
 function createFullStageRuntime() {
   const authStore = useAuthStore()
+  const profilesStore = useProfilesStore()
   const onboardingStore = useOnboardingStore()
   const contextBridgeStore = useContextBridgeStore()
   const displayModelsStore = useDisplayModelsStore()
@@ -314,6 +316,9 @@ function createFullStageRuntime() {
     async initialize() {
       initializeAnalytics()
       await authStore.initialize()
+      await profilesStore.reconcileSignedInAccount()
+      if (profilesStore.switching)
+        return
       await displayModelsStore.initialize()
       await cardStore.initialize()
       registerAuthenticatedSetup()

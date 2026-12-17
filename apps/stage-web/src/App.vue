@@ -19,6 +19,7 @@ import { useHearingStore } from '@proj-airi/stage-ui/stores/modules/hearing'
 import { useSpeechStore } from '@proj-airi/stage-ui/stores/modules/speech'
 import { useVisionStore } from '@proj-airi/stage-ui/stores/modules/vision'
 import { useOnboardingStore } from '@proj-airi/stage-ui/stores/onboarding'
+import { useProfilesStore } from '@proj-airi/stage-ui/stores/profiles'
 import { useSettings, useSettingsAudioDevice } from '@proj-airi/stage-ui/stores/settings'
 import { useSettingsStageModel } from '@proj-airi/stage-ui/stores/settings/stage-model'
 import { useStartupResourcesStore } from '@proj-airi/stage-ui/stores/startup-resources'
@@ -91,6 +92,7 @@ const toasterStyle = computed(() => pwaPromptVisible.value && pwaPromptLayout.va
 
 const contextBridgeStore = useContextBridgeStore()
 const authStore = useAuthStore()
+const profilesStore = useProfilesStore()
 const i18n = useI18n()
 const router = useRouter()
 const activeRouteTransitionName = ref('')
@@ -195,6 +197,9 @@ async function loadStartup() {
   try {
     initializeAnalytics()
     await startup.run('auth', () => authStore.initialize())
+    await profilesStore.reconcileSignedInAccount()
+    if (profilesStore.switching)
+      return
     await startup.run('modelIndex', () => displayModelsStore.initialize())
     await startup.run('card', async () => {
       await cardStore.initialize()

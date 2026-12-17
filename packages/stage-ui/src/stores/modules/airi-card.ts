@@ -15,10 +15,8 @@ import type { CharacterAvatarModelReference } from '../../types/avatar-model'
 import localeMessages from '@proj-airi/i18n/locales'
 
 import { errorMessageFrom } from '@moeru/std'
-import { useLocalStorageManualReset } from '@proj-airi/stage-shared/composables'
 import { inspectLive2DModelControls } from '@proj-airi/stage-ui-live2d/controls/manifest'
 import { isLive2DControlEnabled } from '@proj-airi/stage-ui-live2d/controls/policy'
-import { useLocalStorage } from '@vueuse/core'
 import { isEqual } from 'es-toolkit'
 import { nanoid } from 'nanoid'
 import { defineStore, getActivePinia, storeToRefs } from 'pinia'
@@ -40,6 +38,7 @@ import { fetchCloudCharacterTemplate, servesDeviceLanguage } from '../../libs/ch
 import { createDocumentSyncClient, syncedValues, synchronize } from '../../libs/document-sync'
 import { MARKET_CHARACTER_TEMPLATE_FLAG } from '../../libs/feature-flags'
 import { captureAnalyticsEvent } from '../../libs/product-signals'
+import { getProfileLocalStorageItem, removeProfileLocalStorageItem, setProfileLocalStorageItem, useProfileLocalStorage, useProfileLocalStorageManualReset } from '../../libs/profiles/storage'
 import { getCloudUrl, SERVER_URL } from '../../libs/server'
 import { SyncRunner, watchSyncTriggers } from '../../libs/sync-runner'
 import { wakeWordSchema } from '../../libs/voice/wake-words'
@@ -49,6 +48,7 @@ import { normalizeContextWindow } from '../../types/airiCard'
 import { useAuthStore } from '../auth'
 import { useDisplayModelsStore } from '../display-models'
 import { useFeatureFlagsStore } from '../feature-flags'
+import { useProfilesStore } from '../profiles'
 import { useProviderConfigStore } from '../providers/config'
 import { useProviderStore } from '../providers/provider'
 import { useSettingsStageModel } from '../settings/stage-model'
@@ -195,7 +195,7 @@ function resolveSystemPrompt(
 
 function readPersistedActiveCardId(): string {
   try {
-    return globalThis.localStorage?.getItem(ACTIVE_CARD_ID_STORAGE_KEY) ?? ''
+    return getProfileLocalStorageItem(ACTIVE_CARD_ID_STORAGE_KEY) ?? ''
   }
   catch {
     return ''
@@ -213,7 +213,7 @@ const starterSeedSerializer = {
 
 function persistActiveCardId(id: string): boolean {
   try {
-    globalThis.localStorage?.setItem(ACTIVE_CARD_ID_STORAGE_KEY, id)
+    setProfileLocalStorageItem(ACTIVE_CARD_ID_STORAGE_KEY, id)
     return true
   }
   catch {
@@ -223,7 +223,7 @@ function persistActiveCardId(id: string): boolean {
 
 function clearPersistedActiveCardId(): boolean {
   try {
-    globalThis.localStorage?.removeItem(ACTIVE_CARD_ID_STORAGE_KEY)
+    removeProfileLocalStorageItem(ACTIVE_CARD_ID_STORAGE_KEY)
     return true
   }
   catch {
@@ -239,17 +239,18 @@ export const useAiriCardStore = defineStore('airi-card', () => {
   const { trackCharacterCreated } = useAnalytics()
   const authStore = useAuthStore()
   const { userId } = storeToRefs(authStore)
+  const profilesStore = useProfilesStore()
   const syncPreferences = useSyncPreferencesStore()
-  /** Cloud sync is a device choice, on by default. The sync section of the account settings owns it. */
+  /** Cloud sync is a profile choice, on by default. The sync section of the account settings owns it. */
   const cloudSyncEnabled = computed(() => syncPreferences.isEnabled('characters'))
   const displayModels = useDisplayModelsStore()
 
-  const cards = useLocalStorageManualReset<Map<string, AiriCard>>('airi-cards', new Map(), { listenToStorageChanges: false })
+  const cards = useProfileLocalStorageManualReset<Map<string, AiriCard>>('airi-cards', new Map(), { listenToStorageChanges: false })
   // Only the synchronization leader writes it, so the store does not return it.
   // Another window reads its storage events, so it has the record when it becomes the leader.
-  const starterSeed = useLocalStorage<StarterSeed | null>(STARTER_SEED_STORAGE_KEY, null, { serializer: starterSeedSerializer })
-  /** Whether this device created a starter card once. A data reset clears it, so a fresh start creates one again. */
-  const starterCreated = useLocalStorage<boolean>(STARTER_CREATED_STORAGE_KEY, false)
+  const starterSeed = useProfileLocalStorage<StarterSeed | null>(STARTER_SEED_STORAGE_KEY, null, { serializer: starterSeedSerializer })
+  /** Whether this profile created a starter card once. A data reset clears it, so a fresh start creates one again. */
+  const starterCreated = useProfileLocalStorage<boolean>(STARTER_CREATED_STORAGE_KEY, false)
   const activeCardId = shallowRef(readPersistedActiveCardId())
   // The active Avatar Model is runtime state. Pinia replicates it between
   // windows, but the Character configuration remains its only durable owner.
@@ -1183,9 +1184,13 @@ export const useAiriCardStore = defineStore('airi-card', () => {
   async function runCardSynchronization(ownerId: string) {
     // During a sign-in, `userId` still names the previous account while requests send the new token.
     // A run in that state can write the cards of one account into another.
-    if (ownerId === 'local' || !cloudSyncEnabled.value || !authStore.isSessionVerified)
+    if (ownerId === 'local' || !cloudSyncEnabled.value || !authStore.isSessionVerified || !profilesStore.canSyncAccount(ownerId))
       return
     const sessionVersion = authStore.sessionVersion
+    if (!await profilesStore.ensureAccountProfile(ownerId, authStore.user?.name || authStore.user?.email))
+      return
+    if (userId.value !== ownerId || authStore.sessionVersion !== sessionVersion)
+      return
 
     await migratePreIruCard()
     // An earlier run can have failed to write the recycle bin. Its copies wait here.
@@ -1212,7 +1217,7 @@ export const useAiriCardStore = defineStore('airi-card', () => {
       client: syncClient,
       state: storedState ?? { documents: {} },
       // The new account starts its own run from the `userId` watcher.
-      isCurrent: () => userId.value === ownerId && authStore.sessionVersion === sessionVersion,
+      isCurrent: () => userId.value === ownerId && authStore.sessionVersion === sessionVersion && profilesStore.canSyncAccount(ownerId),
       saveState: state => documentSyncRepo.saveState(SYNC_STATE_NAME, ownerId, state),
       // A starter card that the account replaces does not leave this device.
       readLocal: () => Object.fromEntries([...toRaw(cards.value)].filter(([id]) => id !== replacedStarterCardId).map(([id, card]) => [id, splitCardForSync(id, card)])),
@@ -1296,15 +1301,15 @@ export const useAiriCardStore = defineStore('airi-card', () => {
   }
 
   function readHeldCards(): HeldCard[] {
-    const stored = globalThis.localStorage?.getItem(HELD_CARDS_STORAGE_KEY)
+    const stored = getProfileLocalStorageItem(HELD_CARDS_STORAGE_KEY)
     return stored ? JSON.parse(stored) as HeldCard[] : []
   }
 
   function writeHeldCards(held: HeldCard[]) {
     if (held.length)
-      globalThis.localStorage?.setItem(HELD_CARDS_STORAGE_KEY, JSON.stringify(held))
+      setProfileLocalStorageItem(HELD_CARDS_STORAGE_KEY, JSON.stringify(held))
     else
-      globalThis.localStorage?.removeItem(HELD_CARDS_STORAGE_KEY)
+      removeProfileLocalStorageItem(HELD_CARDS_STORAGE_KEY)
   }
 
   /**

@@ -2,6 +2,8 @@ import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { boolean, parse, record, string } from 'valibot'
 
+import { useProfileLocalStorage } from '../libs/profiles/storage'
+
 /**
  * The kinds of data that sync to the signed-in account. Each kind has its own switch.
  *
@@ -65,7 +67,7 @@ export const useSyncPreferencesStore = defineStore('sync-preferences', () => {
    * Only a switch that the user changed has an entry.
    * The first value applies only while the device has no saved preferences, and storage keeps it from then on.
    */
-  const preferences = useLocalStorage<Record<string, boolean>>('settings/sync', experimentChoicesOf(flagPreferences.value), {
+  const preferences = useProfileLocalStorage<Record<string, boolean>>('settings/sync', experimentChoicesOf(flagPreferences.value), {
     serializer: preferencesSerializer,
   })
 

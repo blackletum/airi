@@ -3,7 +3,6 @@ import type { DocumentSyncClient } from '../libs/document-sync'
 import type { MemoryEntry, MemoryWrite } from '../types/memory'
 
 import { errorMessageFrom } from '@moeru/std'
-import { useLocalStorageManualReset } from '@proj-airi/stage-shared/composables'
 import { useBroadcastChannel } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { v7 as uuidv7 } from 'uuid'
@@ -15,10 +14,12 @@ import { authedFetch } from '../libs/auth-fetch'
 import { createDocumentSyncClient, synchronize } from '../libs/document-sync'
 import { MEMORY_SYNC_FLAG } from '../libs/feature-flags'
 import { memoryChangesOf, splitMemories } from '../libs/memory-sync'
+import { useProfileLocalStorageManualReset } from '../libs/profiles/storage'
 import { SERVER_URL } from '../libs/server'
 import { SyncRunner, watchSyncTriggers } from '../libs/sync-runner'
 import { useAuthStore } from './auth'
 import { useFeatureFlagsStore } from './feature-flags'
+import { useProfilesStore } from './profiles'
 import { useSyncPreferencesStore } from './sync-preferences'
 
 const LEGACY_ENTRIES_STORAGE_KEY = 'memory/entries'
@@ -65,7 +66,7 @@ async function moveLegacyEntries() {
  * A Web Lock keeps one run at a time for all windows.
  */
 export const useMemoryStore = defineStore('memory', () => {
-  const enabled = useLocalStorageManualReset<boolean>('memory/enabled', true)
+  const enabled = useProfileLocalStorageManualReset<boolean>('memory/enabled', true)
   const entries = ref<MemoryEntry[]>([])
   const { data: changed, post } = useBroadcastChannel<string[], string[]>({ name: 'airi:memory' })
   let pendingLoad = moveLegacyEntries()
@@ -227,6 +228,7 @@ export const useMemoryStore = defineStore('memory', () => {
   reload()
 
   const authStore = useAuthStore()
+  const profilesStore = useProfilesStore()
   const syncPreferences = useSyncPreferencesStore()
   const featureFlags = useFeatureFlagsStore()
   const cloudSyncEnabled = computed(() => featureFlags.isEnabled(MEMORY_SYNC_FLAG.key) && syncPreferences.isEnabled('characters'))
@@ -238,9 +240,13 @@ export const useMemoryStore = defineStore('memory', () => {
    */
   async function runSynchronization(ownerId: string) {
     // During a sign-in, `userId` still names the previous account while requests send the new token.
-    if (ownerId === 'local' || !cloudSyncEnabled.value || !authStore.isSessionVerified)
+    if (ownerId === 'local' || !cloudSyncEnabled.value || !authStore.isSessionVerified || !profilesStore.canSyncAccount(ownerId))
       return
     const sessionVersion = authStore.sessionVersion
+    if (!await profilesStore.ensureAccountProfile(ownerId, authStore.user?.name || authStore.user?.email))
+      return
+    if (authStore.userId !== ownerId || authStore.sessionVersion !== sessionVersion)
+      return
     await ready()
 
     await navigator.locks.request(SYNC_LOCK_NAME, async () => {
@@ -251,7 +257,7 @@ export const useMemoryStore = defineStore('memory', () => {
       const { refused } = await synchronize({
         client: syncClient,
         state: await documentSyncRepo.getState(SYNC_STATE_NAME, ownerId) ?? { documents: {} },
-        isCurrent: () => authStore.userId === ownerId && authStore.sessionVersion === sessionVersion,
+        isCurrent: () => authStore.userId === ownerId && authStore.sessionVersion === sessionVersion && profilesStore.canSyncAccount(ownerId),
         saveState: state => documentSyncRepo.saveState(SYNC_STATE_NAME, ownerId, state),
         readLocal: () => splitMemories(snapshot.entries),
         async applyLocal(changes) {

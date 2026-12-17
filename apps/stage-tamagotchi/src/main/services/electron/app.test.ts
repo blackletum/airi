@@ -7,7 +7,7 @@ import { createContext as createRendererContext } from '@moeru/eventa/adapters/e
 import { ipcMain } from 'electron'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { electronAppGetVersion, electronAppOpenUserDataFolder } from '../../../shared/eventa'
+import { electronAppGetVersion, electronAppOpenUserDataFolder, electronAppReloadWindows } from '../../../shared/eventa'
 import { createAppService, createAppVersionService } from './app'
 
 const appMock = vi.hoisted(() => ({
@@ -32,10 +32,15 @@ const shellMock = vi.hoisted(() => ({
   openPath: vi.fn(),
 }))
 
+const browserWindowMock = vi.hoisted(() => ({
+  getAllWindows: vi.fn(() => [] as Array<{ isDestroyed: () => boolean, webContents: { reload: () => void } }>),
+}))
+
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
   return {
     app: appMock,
+    BrowserWindow: browserWindowMock,
     ipcMain: new EventEmitter(),
     shell: shellMock,
   }
@@ -103,6 +108,27 @@ describe('createAppService', () => {
     await expect(openUserDataFolder()).rejects.toThrow('Failed to open path')
     expect(appMock.getPath).toHaveBeenCalledWith('userData')
     expect(shellMock.openPath).toHaveBeenCalledWith('/tmp/airi-user-data')
+  })
+
+  it('reloads all live windows when switching profiles', async () => {
+    const context = createContext()
+    const liveReloadA = vi.fn()
+    const liveReloadB = vi.fn()
+    const destroyedReload = vi.fn()
+    browserWindowMock.getAllWindows.mockReturnValue([
+      { isDestroyed: () => false, webContents: { reload: liveReloadA } },
+      { isDestroyed: () => true, webContents: { reload: destroyedReload } },
+      { isDestroyed: () => false, webContents: { reload: liveReloadB } },
+    ])
+
+    createAppService({ context: context as never, window: {} as never })
+
+    const reloadWindows = defineInvoke(context, electronAppReloadWindows)
+    await reloadWindows()
+
+    expect(liveReloadA).toHaveBeenCalledTimes(1)
+    expect(liveReloadB).toHaveBeenCalledTimes(1)
+    expect(destroyedReload).not.toHaveBeenCalled()
   })
 })
 

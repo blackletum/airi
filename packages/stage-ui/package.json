@@ -44,6 +44,8 @@
     "./libs/cards": "./src/libs/cards/index.ts",
     "./libs/product-signals/*": "./src/libs/product-signals/*.ts",
     "./libs/pinia": "./src/libs/pinia/index.ts",
+    "./libs/profiles": "./src/libs/profiles/index.ts",
+    "./libs/profiles/*": "./src/libs/profiles/*.ts",
     "./libs/providers/stream-transcription": "./src/libs/providers/stream-transcription/index.ts",
     "./libs/providers/providers/aliyun-nls": "./src/libs/providers/providers/aliyun-nls/index.ts",
     "./libs/providers/providers/official": "./src/libs/providers/providers/official/index.ts",

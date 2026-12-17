@@ -37,6 +37,7 @@ vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
   return {
     app: appMock,
+    BrowserWindow: { getAllWindows: vi.fn(() => []) },
     ipcMain: new EventEmitter(),
     shell: shellMock,
   }

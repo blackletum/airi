@@ -1,4 +1,4 @@
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { documentSyncRepo } from '../database/repos/document-sync.repo'
@@ -14,6 +14,8 @@ import { useProfilesStore } from './profiles'
 import { useProviderConfigStore } from './providers/config'
 
 describe('useProfilesStore', () => {
+  let pinia: ReturnType<typeof createPinia>
+
   beforeEach(async () => {
     localStorage.clear()
     await documentSyncRepo.removeStates('character-cards')
@@ -21,10 +23,13 @@ describe('useProfilesStore', () => {
     registerProfileReloadHandler(null)
     // Signing in refreshes Flux credits in the background; keep that request off the network.
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({})))
-    setActivePinia(createPinia())
+    pinia = createPinia()
+    setActivePinia(pinia)
   })
 
   afterEach(async () => {
+    disposePinia(pinia)
+    setActivePinia(undefined)
     registerProfileReloadHandler(null)
     await purgeAllNonActiveProfiles()
     await documentSyncRepo.removeStates('character-cards')
@@ -90,6 +95,7 @@ describe('useProfilesStore', () => {
     authStore.$patch({
       user: { id: 'account-b', name: 'Bob', email: 'bob@example.com' } as never,
       session: { id: 'session-b', userId: 'account-b' } as never,
+      token: 'test-token',
     })
 
     await providerConfigStore.syncProviders()

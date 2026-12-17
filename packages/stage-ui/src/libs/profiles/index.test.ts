@@ -60,7 +60,7 @@ describe('profile storage key and database naming', () => {
   })
 })
 
-describe('ProfileRegistry', () => {
+describe('profile registry', () => {
   it('starts with one unbound default profile when storage is empty or invalid', () => {
     const storage = createMemoryStorage()
     const registry = new ProfileRegistry({ storage, now: () => 1000 })

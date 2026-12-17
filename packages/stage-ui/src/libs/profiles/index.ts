@@ -144,6 +144,8 @@ export class ProfileRegistry {
   private readonly getStorage: () => Storage | null
   private readonly now: () => number
   private readonly createId: () => string
+  private memoryProfiles: LocalProfile[] | null = null
+  private memoryActiveId: string | null = null
 
   constructor(options: ProfileRegistryOptions = {}) {
     this.getStorage = options.storage !== undefined ? () => options.storage ?? null : defaultStorage
@@ -164,7 +166,10 @@ export class ProfileRegistry {
 
   private readProfiles(): LocalProfile[] {
     const store = this.getStorage()
-    const raw = store?.getItem(PROFILE_REGISTRY_STORAGE_KEY)
+    if (!store)
+      return this.memoryProfiles ? [...this.memoryProfiles] : [this.createDefaultProfile()]
+
+    const raw = store.getItem(PROFILE_REGISTRY_STORAGE_KEY)
     if (!raw)
       return [this.createDefaultProfile()]
 
@@ -197,12 +202,20 @@ export class ProfileRegistry {
 
   private writeProfiles(profiles: LocalProfile[]): void {
     const store = this.getStorage()
-    store?.setItem(PROFILE_REGISTRY_STORAGE_KEY, JSON.stringify(profiles))
+    if (!store) {
+      this.memoryProfiles = [...profiles]
+      return
+    }
+    store.setItem(PROFILE_REGISTRY_STORAGE_KEY, JSON.stringify(profiles))
   }
 
   private writeActiveId(profileId: string): void {
     const store = this.getStorage()
-    store?.setItem(ACTIVE_PROFILE_STORAGE_KEY, profileId)
+    if (!store) {
+      this.memoryActiveId = profileId
+      return
+    }
+    store.setItem(ACTIVE_PROFILE_STORAGE_KEY, profileId)
   }
 
   list(): LocalProfile[] {
@@ -211,7 +224,8 @@ export class ProfileRegistry {
 
   getActiveId(): string {
     const profiles = this.readProfiles()
-    const stored = this.getStorage()?.getItem(ACTIVE_PROFILE_STORAGE_KEY)
+    const store = this.getStorage()
+    const stored = store ? store.getItem(ACTIVE_PROFILE_STORAGE_KEY) : this.memoryActiveId
     if (stored && profiles.some(profile => profile.id === stored))
       return stored
     return profiles[0].id

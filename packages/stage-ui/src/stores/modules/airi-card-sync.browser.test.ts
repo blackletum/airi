@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 
 import { chatSessionsRepo } from '../../database/repos/chat-sessions.repo'
+import { documentSyncRepo } from '../../database/repos/document-sync.repo'
 import { memoryRepo } from '../../database/repos/memory.repo'
 import { trashRepo } from '../../database/repos/trash.repo'
 import { storage } from '../../database/storage'
@@ -178,8 +179,10 @@ describe('card synchronization across windows', () => {
   /** The card stores of the leader windows that the current test opened. */
   const leaders: Array<ReturnType<typeof useAiriCardStore>> = []
 
-  beforeEach(() => {
+  beforeEach(async () => {
     localStorage.clear()
+    await documentSyncRepo.removeStates('character-cards')
+    await documentSyncRepo.removeStates('character-memories')
     server = createFakeCardServer()
     stubServerFetch(server.fetchCards)
   })
@@ -207,6 +210,8 @@ describe('card synchronization across windows', () => {
     vi.unstubAllGlobals()
     localStorage.clear()
     // The starter card tests write chats and memory, which the first run of an account reads.
+    await documentSyncRepo.removeStates('character-cards')
+    await documentSyncRepo.removeStates('character-memories')
     await storage.clear('memory')
     await storage.clear('local:chat')
   })

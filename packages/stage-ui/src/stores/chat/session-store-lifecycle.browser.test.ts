@@ -7,6 +7,7 @@ import { createI18n } from 'vue-i18n'
 
 import { chatAssetsRepo } from '../../database/repos/chat-assets.repo'
 import { chatSessionsRepo } from '../../database/repos/chat-sessions.repo'
+import { documentSyncRepo } from '../../database/repos/document-sync.repo'
 import { authedFetch } from '../../libs/auth-fetch'
 import { readChatAsset } from '../../libs/chat-assets'
 import { cloudImageThumbnails } from '../../libs/chat-sync/image-thumbnail'
@@ -117,10 +118,12 @@ const { useChatSessionStore } = await import('./session-store')
 let app: ReturnType<typeof createApp>
 let container: HTMLDivElement
 
-beforeEach(() => {
+beforeEach(async () => {
   pinia = createPinia()
   setActivePinia(pinia)
   localStorage.clear()
+  await documentSyncRepo.removeStates('character-cards')
+  await documentSyncRepo.removeStates('character-memories')
   app = createApp(defineComponent({ setup() {
     useAuthStore()
     useAiriCardStore().cards.set('default', {

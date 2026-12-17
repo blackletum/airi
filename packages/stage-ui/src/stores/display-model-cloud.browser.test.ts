@@ -8,6 +8,7 @@ import { prefixStorage } from 'unstorage'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from 'vue'
 
+import { documentSyncRepo } from '../database/repos/document-sync.repo'
 import { storage } from '../database/storage'
 import { useAuthStore } from './auth'
 import { DisplayModelFormat, useDisplayModelsStore } from './display-models'
@@ -69,6 +70,9 @@ describe('display model sync across windows', () => {
 
   beforeEach(async () => {
     namespace = `display-model-sync-${crypto.randomUUID()}`
+    localStorage.clear()
+    await documentSyncRepo.removeStates('character-cards')
+    await documentSyncRepo.removeStates('character-memories')
     await storage.clear('device')
   })
 
@@ -78,6 +82,9 @@ describe('display model sync across windows', () => {
     for (const runtime of runtimes.splice(0))
       runtime.dispose()
     vi.unstubAllGlobals()
+    localStorage.clear()
+    await documentSyncRepo.removeStates('character-cards')
+    await documentSyncRepo.removeStates('character-memories')
     await storage.clear('device')
   })
 

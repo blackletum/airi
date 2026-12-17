@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TransferRequestError } from '../libs/file-transfer/request-error'
 import { downloadVerified, putToTarget } from '../libs/file-transfer/transfer'
+import { defaultProfileRegistry } from '../libs/profiles'
 import { completeDisplayModelUpload, deleteCloudDisplayModel, listCloudDisplayModels, renameCloudDisplayModel, requestDisplayModelDownload, reserveDisplayModelUpload } from '../services/display-model-sync'
 import { useAuthStore } from './auth'
 import { useDisplayModelCloudStore } from './display-model-cloud'
@@ -90,6 +91,7 @@ async function startCloudSync() {
 describe('display models store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    defaultProfileRegistry.resetAll()
     vi.clearAllMocks()
     records.clear()
     vi.mocked(listCloudDisplayModels).mockReset().mockResolvedValue([cloudModel])

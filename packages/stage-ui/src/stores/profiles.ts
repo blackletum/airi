@@ -39,10 +39,9 @@ function withProfileReconcileLock<T>(run: () => Promise<T>): Promise<T> {
 }
 
 // NOTICE:
-// Devices upgraded from releases before local profiles have no persisted profile registry,
-// so the `default` profile starts unbound even if Account A previously synced on this device.
-// Inspect persisted `document-sync` account lists once before attributing `default` to an incoming account.
-// Source: docs/ai/adr/2026-12-17-local-profiles.md, section "Zero-loss legacy layout and upgrade guard".
+// Upgraded devices have no profile registry yet, so `default` starts unbound.
+// Check persisted `document-sync` account lists once before binding `default`.
+// Source: docs/ai/adr/2026-12-17-local-profiles.md
 // Removal condition: two stable releases after local profiles ship.
 async function detectLegacySyncedAccount(incomingAccountId: string): Promise<string | null> {
   try {

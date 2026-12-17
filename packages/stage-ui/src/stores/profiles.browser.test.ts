@@ -19,6 +19,8 @@ describe('useProfilesStore', () => {
     await documentSyncRepo.removeStates('character-cards')
     await documentSyncRepo.removeStates('character-memories')
     registerProfileReloadHandler(null)
+    // Signing in refreshes Flux credits in the background; keep that request off the network.
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({})))
     setActivePinia(createPinia())
   })
 
@@ -29,6 +31,7 @@ describe('useProfilesStore', () => {
     await documentSyncRepo.removeStates('character-memories')
     localStorage.clear()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('binds default profile on first verified sign-in without reload and blocks sync on cross-account sign-in', async () => {

@@ -4,6 +4,7 @@ import type { ChatHistoryItem } from '../../../../types/chat'
 import type { ChatHistoryReplyPayload } from '../reply'
 
 import { errorMessageFrom } from '@moeru/std'
+import { commandOf, leadingNameOf } from '@proj-airi/core-agent'
 import { nanoid } from 'nanoid'
 import { shallowReadonly, shallowRef, watch } from 'vue'
 
@@ -18,6 +19,17 @@ export interface ChatComposerSubmission<TAttachment> {
   replyToMessageId?: string
   /** User text without reply presentation text. */
   text: string
+  /** The recipe that the owner picked in the `/` menu for the code word at the start of `text`, for `ChatSendPayload.recipeId`. */
+  recipeId?: string
+}
+
+/** A recipe that the owner picked in the `/` menu, and the text that the pick wrote at the start of the draft. */
+export interface ChatComposerCommand {
+  recipeId: string
+  /** The code word without its slash, as the menu wrote it into the draft. */
+  word: string
+  /** The name of the recipe that the menu wrote after a code word that several recipes share. */
+  name?: string
 }
 
 /**
@@ -45,18 +57,35 @@ export interface UseChatComposerOptions<TAttachment> {
   onSubmit?: (submission: ChatComposerSubmission<TAttachment>) => void
   /** Runs when the send of a submission fails, before the composer gives the draft back or drops it. */
   onSubmitFailed?: (submission: ChatComposerSubmission<TAttachment>) => void
+  /**
+   * Tells whether the chat already shows a failed send, for example as an error message in the history.
+   * The composer shows `sendError` only for the other errors. Without this option, it shows each error.
+   */
+  isErrorHandled?: (error: unknown) => boolean
 }
 
 export interface ChatComposerController<TAttachment> {
   attachments: ShallowRef<TAttachment[]>
   draft: ShallowRef<string>
+  /**
+   * The recipe that the owner picked in the `/` menu. Several recipes can share a code word, so the pick binds the
+   * recipe by its id. An edit of the text that the pick wrote clears it.
+   */
+  command: ShallowRef<ChatComposerCommand | undefined>
   /** A submit while it is true is ignored, so the Enter that ends a composition sends nothing. */
   isComposing: ShallowRef<boolean>
   replyTarget: Readonly<Ref<ChatHistoryReplyPayload | undefined>>
+  /** The reason of the last failed send that nothing else shows. It is empty after the next send or a session change. */
+  sendError: Readonly<ShallowRef<string>>
   addAttachments: (...attachments: TAttachment[]) => void
   clearReply: () => void
   /** Clears the reply target when the deleted message owns it. */
   clearReplyForMessage: (message: ChatHistoryItem) => void
+  /**
+   * Call when a message left through another path, for example a waiting voice message with the composer text.
+   * It clears the reply target and the last send error, as a submit does.
+   */
+  markSentElsewhere: () => void
   removeAttachment: (index: number) => void
   selectReply: (target: ChatHistoryReplyPayload) => void
   /** Submits one snapshot and restores it after a recoverable failure. */
@@ -78,8 +107,10 @@ function isCancelledSessionSend(error: unknown): boolean {
 export function useChatComposer<TAttachment = never>(options: UseChatComposerOptions<TAttachment>): ChatComposerController<TAttachment> {
   const attachments = shallowRef<TAttachment[]>([])
   const draft = shallowRef('')
+  const command = shallowRef<ChatComposerCommand>()
   const isComposing = shallowRef(false)
   const replyTarget = shallowRef<ChatHistoryReplyPayload>()
+  const sendError = shallowRef('')
 
   function addAttachments(...nextAttachments: TAttachment[]) {
     attachments.value = [...attachments.value, ...nextAttachments]
@@ -92,6 +123,11 @@ export function useChatComposer<TAttachment = never>(options: UseChatComposerOpt
   function clearReplyForMessage(message: ChatHistoryItem) {
     if (isChatReplyTargetMessage(replyTarget.value, message))
       clearReply()
+  }
+
+  function markSentElsewhere() {
+    clearReply()
+    sendError.value = ''
   }
 
   function removeAttachment(index: number) {
@@ -116,13 +152,17 @@ export function useChatComposer<TAttachment = never>(options: UseChatComposerOpt
       sessionId: options.activeSessionId.value,
       replyToMessageId: replyTarget.value?.message.id,
       text: draft.value,
+      ...(command.value ? { recipeId: command.value.recipeId } : {}),
     }
     const submittedDraft = draft.value
     const submittedReply = replyTarget.value
+    const submittedCommand = command.value
 
     options.onSubmit?.(submission)
+    sendError.value = ''
     attachments.value = []
     draft.value = ''
+    command.value = undefined
     replyTarget.value = undefined
 
     try {
@@ -143,22 +183,48 @@ export function useChatComposer<TAttachment = never>(options: UseChatComposerOpt
 
       attachments.value = [...submission.attachments, ...attachments.value]
       draft.value = draft.value ? `${submittedDraft}\n${draft.value}` : submittedDraft
+      // The failed text leads the draft again, so its own pick, or no pick, comes back with it. A failed send with no
+      // text leaves the draft and its pick as the owner typed them.
+      if (submittedDraft)
+        command.value = submittedCommand
       if (!replyTarget.value)
         replyTarget.value = submittedReply
+      if (!options.isErrorHandled?.(error))
+        sendError.value = errorMessageFrom(error) ?? String(error)
       return 'restored'
     }
   }
 
-  watch(options.activeSessionId, clearReply)
+  watch(options.activeSessionId, () => {
+    clearReply()
+    sendError.value = ''
+  })
+
+  // The pick holds while the draft starts with the text that it wrote: its code word (see `commandOf`), and the name of
+  // its recipe after a shared code word, as a whole name (see `leadingNameOf`). Spaces before the code word do not count,
+  // as for the host.
+  watch(draft, (text) => {
+    const picked = command.value
+    if (!picked)
+      return
+    const typed = commandOf(text.trimStart())
+    const keepsWord = typed?.word.toLowerCase() === picked.word.toLowerCase()
+    const keepsName = !picked.name || (typed !== undefined && leadingNameOf(typed.rest, [picked.name]) !== undefined)
+    if (!keepsWord || !keepsName)
+      command.value = undefined
+  })
 
   return {
     attachments,
     draft,
+    command,
     isComposing,
     replyTarget: shallowReadonly(replyTarget),
+    sendError: shallowReadonly(sendError),
     addAttachments,
     clearReply,
     clearReplyForMessage,
+    markSentElsewhere,
     removeAttachment,
     selectReply,
     submit,

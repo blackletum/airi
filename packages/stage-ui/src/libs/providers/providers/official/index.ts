@@ -1,8 +1,9 @@
-import type { ChatRequestOptions, GenerationRequest } from '@proj-airi/provider-inference'
+import type { TranscriptionModel } from '@xsai/audio'
 
 import type { ModelInfo, ProviderModelCatalog, VoiceInfo } from '../../types'
 
 import { generationProtocolOptions, openAIProtocols } from '@proj-airi/provider-inference'
+import { array, object, parse, string } from 'valibot'
 import { z } from 'zod'
 
 import { authedFetch } from '../../../../libs/auth-fetch'
@@ -11,7 +12,7 @@ import { defineProvider } from '../registry'
 import { OFFICIAL_CHAT_PROVIDER_ID, OFFICIAL_SPEECH_PROVIDER_ID, OFFICIAL_SPEECH_STREAMING_PROVIDER_ID, OFFICIAL_TRANSCRIPTION_PROVIDER_ID } from './constants'
 import { createOfficialAudioProvider, createOfficialOpenAIProvider, OFFICIAL_ICON, withCredentials } from './shared'
 
-export { OFFICIAL_CHAT_PROVIDER_ID, OFFICIAL_SPEECH_PROVIDER_ID, OFFICIAL_SPEECH_STREAMING_PROVIDER_ID, OFFICIAL_TRANSCRIPTION_PROVIDER_ID, OFFICIAL_VISION_PROVIDER_ID } from './constants'
+export { OFFICIAL_CHAT_PROVIDER_ID, OFFICIAL_SPEECH_PROVIDER_ID, OFFICIAL_SPEECH_STREAMING_PROVIDER_ID, OFFICIAL_TRANSCRIPTION_PROVIDER_ID, OFFICIAL_VISION_PROVIDER_ID, OFFICIAL_VOICE_PACK_MODEL_ID } from './constants'
 
 const officialConfigSchema = z.object({})
 const officialChatConfigSchema = z.object({
@@ -19,6 +20,22 @@ const officialChatConfigSchema = z.object({
 })
 
 type OfficialChatConfig = z.input<typeof officialChatConfigSchema>
+
+/**
+ * Drops transport config and unwraps a nested `extraBody` object.
+ * Speech settings still carry the pre-v1 `{ extraBody: { ... } }` shape.
+ * The v1 provider factory sends flat extra options as request body fields.
+ */
+function flattenSpeechExtraOptions(extraOptions?: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!extraOptions)
+    return undefined
+
+  const { apiKey: _apiKey, baseUrl: _baseUrl, baseURL: _baseURL, extraBody, ...rest } = extraOptions
+  const nested = extraBody && typeof extraBody === 'object' && !Array.isArray(extraBody)
+    ? extraBody as Record<string, unknown>
+    : {}
+  return { ...rest, ...nested }
+}
 
 async function listStreamingModelCatalog(): Promise<ProviderModelCatalog> {
   // Streaming TTS catalog is operator-controlled via configKV
@@ -69,27 +86,11 @@ export const providerOfficialChat = defineProvider<OfficialChatConfig, typeof OF
     }),
   }),
   createProvider(config) {
-    const provider = createOfficialOpenAIProvider()
-    return {
-      model: provider.model,
-      generation(model: string, _options?: ChatRequestOptions): GenerationRequest {
-        const request = provider.chat(model)
-        request.fetch = withCredentials()
-        switch (config.api ?? openAIProtocols.defaultProtocol) {
-          case 'responses':
-            return {
-              protocol: 'responses',
-              webSearch: true,
-              config: request,
-            }
-          case 'chat-completions':
-            return {
-              protocol: 'chat-completions',
-              config: request,
-            }
-        }
-      },
-    }
+    const protocol = config.api ?? openAIProtocols.defaultProtocol
+    return createOfficialOpenAIProvider({
+      protocol,
+      webSearch: () => protocol === 'responses',
+    })
   },
 
   validationRequiredWhen: () => false,
@@ -105,6 +106,36 @@ export const providerOfficialChat = defineProvider<OfficialChatConfig, typeof OF
     ],
   },
 })
+
+const transcriptionModelsResponseSchema = object({
+  records: array(object({
+    id: string(),
+    name: string(),
+  })),
+})
+
+/**
+ * Lists the official ASR models that the server offers.
+ *
+ * Returns:
+ * - `available: false` when the operator delisted every model. The client then hides the provider.
+ */
+async function listTranscriptionModelCatalog(): Promise<ProviderModelCatalog> {
+  const res = await authedFetch(`${SERVER_URL}/api/v1/audio/transcriptions/models`, { headers: { Accept: 'application/json' } })
+  if (!res.ok)
+    throw new Error(`transcription models upstream ${res.status}: ${await res.text().catch(() => '')}`.slice(0, 256))
+
+  const { records } = parse(transcriptionModelsResponseSchema, await res.json())
+  return {
+    available: records.length > 0,
+    defaultModel: records[0]?.id ?? null,
+    models: records.map(record => ({
+      id: record.id,
+      name: record.name,
+      provider: OFFICIAL_TRANSCRIPTION_PROVIDER_ID,
+    })),
+  }
+}
 
 export const providerOfficialSpeech = defineProvider({
   id: OFFICIAL_SPEECH_PROVIDER_ID,
@@ -123,16 +154,9 @@ export const providerOfficialSpeech = defineProvider({
   createProviderConfig: () => officialConfigSchema,
   createProvider(_config) {
     const provider = createOfficialAudioProvider()
-    const originalSpeech = provider.speech.bind(provider)
-    provider.speech = (model: string, extraOptions?: Record<string, unknown>) => {
-      const result = {
-        ...originalSpeech(model),
-        ...extraOptions,
-      }
-      result.fetch = withCredentials()
-      return result
+    return {
+      speech: (model: string, extraOptions?: Record<string, unknown>) => provider.speech(model, flattenSpeechExtraOptions(extraOptions)),
     }
-    return provider
   },
   validationRequiredWhen: () => false,
   extraMethods: {
@@ -141,7 +165,7 @@ export const providerOfficialSpeech = defineProvider({
       if (!res.ok)
         throw new Error(`audio models upstream ${res.status}: ${await res.text().catch(() => '')}`.slice(0, 256))
 
-      const data = await res.json() as { models?: { id: string, name: string, description?: string }[], default?: string | null }
+      const data = await res.json() as { models?: { id: string, name: string, description?: string, costMultiplier?: number }[], default?: string | null }
       if (!Array.isArray(data.models))
         throw new Error('audio models upstream returned malformed body')
 
@@ -152,6 +176,7 @@ export const providerOfficialSpeech = defineProvider({
           id: m.id,
           name: m.name,
           description: m.description,
+          costMultiplier: m.costMultiplier,
           provider: OFFICIAL_SPEECH_PROVIDER_ID,
         })),
       }
@@ -177,6 +202,7 @@ export const providerOfficialSpeech = defineProvider({
           id: string
           name: string
           description?: string
+          cost_multiplier?: number
           labels?: Record<string, unknown>
           tags?: string[]
           languages?: { code: string, title: string }[]
@@ -202,6 +228,7 @@ export const providerOfficialSpeech = defineProvider({
           name: v.name,
           provider: OFFICIAL_SPEECH_PROVIDER_ID,
           description: v.description || undefined,
+          costMultiplier: v.cost_multiplier,
           gender: rawGender?.toLowerCase() || undefined,
           previewURL: v.preview_audio_url || undefined,
           // NOTICE: deliberately dropping `compatible_models`. The official
@@ -225,9 +252,9 @@ export const providerOfficialSpeech = defineProvider({
  * this provider id and dispatches to `streamingSynthesize` instead of
  * `generateSpeech`.
  *
- * The `createProvider` hook still returns the OpenAI-shaped provider so that
- * legacy code paths (REST `/v1/audio/speech` fallback when the ws path errors
- * out) keep working without a separate provider instance.
+ * The `createProvider` hook still returns a REST speech model factory so
+ * that preview code paths (REST `/v1/audio/speech` fallback when the ws
+ * path errors out) keep working without a separate provider instance.
  */
 export const providerOfficialSpeechStreaming = defineProvider({
   id: OFFICIAL_SPEECH_STREAMING_PROVIDER_ID,
@@ -248,19 +275,12 @@ export const providerOfficialSpeechStreaming = defineProvider({
   createProvider(_config) {
     // Same audio-scoped baseURL as the HTTP speech provider. The streaming
     // provider usually goes through `streamingSynthesize`, but settings
-    // previews still use the OpenAI-shaped `.speech()` API so manual preview
+    // previews still use the v1 `.speech()` model factory so manual preview
     // analytics must be able to pass extra request body fields through.
     const provider = createOfficialAudioProvider()
-    const originalSpeech = provider.speech.bind(provider)
-    provider.speech = (model: string, extraOptions?: Record<string, unknown>) => {
-      const result = {
-        ...originalSpeech(model),
-        ...extraOptions,
-      }
-      result.fetch = withCredentials()
-      return result
+    return {
+      speech: (model: string, extraOptions?: Record<string, unknown>) => provider.speech(model, flattenSpeechExtraOptions(extraOptions)),
     }
-    return provider
   },
   validationRequiredWhen: () => false,
   extraMethods: {
@@ -347,23 +367,27 @@ export const providerOfficialTranscription = defineProvider({
   createProviderConfig: () => officialConfigSchema,
   createProvider(_config) {
     return {
-      transcription: (model: string) => ({
-        baseURL: new URL(`${SERVER_URL}/api/v1/audio/transcriptions/stream`),
-        fetch: withCredentials(),
-        model,
-      }),
+      // TODO: Replace the augmented legacy stream props with a native v1 TranscriptionModel once Hearing consumes TranscriptionModel streams directly.
+      transcription: (model: string) => {
+        // The stream body is raw audio, so the model alias travels in the query.
+        const baseURL = new URL(`${SERVER_URL}/api/v1/audio/transcriptions/stream`)
+        if (model)
+          baseURL.searchParams.set('model', model)
+        const transcriptionModel: TranscriptionModel = async () => {
+          throw new Error('Official transcription requires the streaming Hearing executor.')
+        }
+        return Object.assign(transcriptionModel, {
+          baseURL,
+          fetch: withCredentials(),
+          model,
+        })
+      },
     }
   },
   validationRequiredWhen: () => false,
   extraMethods: {
-    listModels: async (): Promise<ModelInfo[]> => [
-      {
-        id: 'auto',
-        name: 'Auto',
-        provider: OFFICIAL_TRANSCRIPTION_PROVIDER_ID,
-        description: 'Realtime transcription routed by AIRI',
-      },
-    ],
+    listModelCatalog: listTranscriptionModelCatalog,
+    listModels: async (): Promise<ModelInfo[]> => (await listTranscriptionModelCatalog()).models,
   },
 })
 

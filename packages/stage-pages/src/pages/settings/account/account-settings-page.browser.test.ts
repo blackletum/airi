@@ -1,5 +1,6 @@
 import en from '@proj-airi/i18n/locales/en'
 
+import { getProfileSettingValue } from '@proj-airi/stage-shared/storage'
 import { configureAnalyticsAdapter } from '@proj-airi/stage-ui/libs/product-signals'
 import { useAuthStore } from '@proj-airi/stage-ui/stores/auth'
 import { useSettingsAnalytics } from '@proj-airi/stage-ui/stores/settings/analytics'
@@ -29,6 +30,7 @@ beforeAll(() => {
     getIdentityHeaders: () => null,
     identify: () => {},
     registerBuildInfo: () => {},
+    registerFeatureFlags: () => {},
     resetIdentity: () => {},
     setCaptureEnabled: () => true,
   }))
@@ -47,7 +49,8 @@ let authRequests: Array<{ path: string, authorization: string | null }>
 beforeEach(() => {
   pinia = createPinia()
   setActivePinia(pinia)
-  vi.stubEnv('VITE_ENABLE_ANALYTICS', 'true')
+  // A dev build sends no product events. Act as a release build.
+  vi.stubEnv('DEV', false)
   capture.mockClear()
   requests = []
   authRequests = []
@@ -81,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   disposePinia(pinia)
+  // The sign-in tokens stay in `localStorage`.
   localStorage.clear()
   network.fetch.mockImplementation((...args) => network.original(...args))
   vi.restoreAllMocks()
@@ -123,17 +127,17 @@ describe('sync section', () => {
   it('shows each sync on by default and saves a change on this device', async () => {
     const { screen } = await renderSignedIn()
     const switches = screen.getByRole('switch')
-    const providers = screen.getByRole('switch', { name: 'Providers' })
+    const settings = screen.getByRole('switch', { name: /^Settings/ })
 
-    await expect.element(providers).toHaveAttribute('aria-checked', 'true')
-    expect(switches.elements()).toHaveLength(4)
+    await expect.element(settings).toHaveAttribute('aria-checked', 'true')
+    expect(switches.elements()).toHaveLength(2)
     for (const item of switches.elements())
       expect(item.getAttribute('aria-checked')).toBe('true')
 
-    await providers.click()
+    await settings.click()
 
-    await expect.element(providers).toHaveAttribute('aria-checked', 'false')
-    await expect.poll(() => JSON.parse(localStorage.getItem('settings/sync') ?? '{}')).toEqual({ providers: false })
+    await expect.element(settings).toHaveAttribute('aria-checked', 'false')
+    await expect.poll(() => getProfileSettingValue('sync.preferences')).toEqual({ settings: false })
   })
 })
 

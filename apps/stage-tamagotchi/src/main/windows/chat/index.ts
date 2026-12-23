@@ -5,13 +5,13 @@ import type { ChatButtonState, ChatDraftHandover, ChatMagnetState, ChatWindowMod
 import type { I18n } from '../../libs/i18n'
 import type { ServerChannel } from '../../services/airi/channel-server'
 import type { McpManager } from '../../services/airi/mcp-servers'
+import type { GlobalShortcutService } from '../../services/electron/global-shortcut'
 import type { SettingsWindowManager } from '../settings'
 import type { WidgetsWindowManager } from '../widgets'
 
 import { defineInvoke, defineInvokeHandler } from '@moeru/eventa'
 import { isRendererUnavailable } from '@proj-airi/electron-vueuse/main'
 import { BrowserWindow, ipcMain } from 'electron'
-import { isMacOS } from 'std-env'
 import { boolean, number, object, optional, picklist } from 'valibot'
 
 import icon from '../../../../resources/icon.png?asset'
@@ -30,7 +30,7 @@ import { baseUrl, getPreloadPath, getRendererRoot, load, withHashRoute } from '.
 import { createConfig } from '../../libs/electron/persistence'
 import { createWindowContext } from '../../libs/electron/window-context'
 import { createReusableWindow } from '../../libs/electron/window-manager'
-import { customTitleBarWindowConfig, protectPrivilegedWindowNavigation } from '../shared'
+import { customTitleBarWindowConfig, glassWindowConfig, protectPrivilegedWindowNavigation, showGlassWindowButtons } from '../shared'
 import { setupFloatingChatWindow } from './floating'
 import { createChatModeSwitch } from './mode-switch'
 import { setupChatWindowElectronInvokes } from './rpc/index.electron'
@@ -135,6 +135,7 @@ export function setupChatWindowManager(params: {
   openSettingsWindow: SettingsWindowManager['openWindow']
   /** Shows the chat in the fullscreen mode, in the window that the mode names. It creates that window when needed. */
   openFullscreenChat: () => void | Promise<void>
+  globalShortcut: GlobalShortcutService
   widgetsManager: WidgetsWindowManager
   serverChannel: ServerChannel
   mcpManager: McpManager
@@ -203,6 +204,7 @@ export function setupChatWindowManager(params: {
       openSettingsWindow: params.openSettingsWindow,
     })
 
+    params.globalShortcut.registerChatWindow({ window, context })
     setupPreferences(context, mode)
     setupDraftHandover(window, context, mode)
   }
@@ -218,7 +220,7 @@ export function setupChatWindowManager(params: {
       minHeight: 480,
       show: false,
       icon,
-      ...(isMacOS ? { transparent: true, backgroundColor: '#00000000' } : {}),
+      ...glassWindowConfig(),
       ...customTitleBarWindowConfig(),
       webPreferences: {
         preload: getPreloadPath(),
@@ -226,8 +228,7 @@ export function setupChatWindowManager(params: {
       },
     })
 
-    if (isMacOS)
-      window.setWindowButtonVisibility(true)
+    showGlassWindowButtons(window)
     window.on('ready-to-show', () => showWindow(window))
     protectPrivilegedWindowNavigation(window)
 
@@ -406,6 +407,7 @@ export function setupChatWindowManager(params: {
       fullscreenHosts.add(host)
       // A host already registers the services that every chat renderer uses, so it only needs the chat preferences
       // and the draft handover.
+      params.globalShortcut.registerChatWindow(host)
       setupPreferences(host.context, 'fullscreen')
       setupDraftHandover(host.window, host.context, 'fullscreen')
       return () => fullscreenHosts.delete(host)

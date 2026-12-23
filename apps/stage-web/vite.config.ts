@@ -95,6 +95,7 @@ export default defineConfig({
     ],
   },
   resolve: {
+    dedupe: ['vue-router'],
     alias: {
       '@proj-airi/server-sdk': resolve(join(import.meta.dirname, '..', '..', 'packages', 'server-sdk', 'src')),
       '@proj-airi/i18n': resolve(join(import.meta.dirname, '..', '..', 'packages', 'i18n', 'src')),
@@ -142,7 +143,7 @@ export default defineConfig({
         chunkFileNames: (chunkInfo) => {
           const containsAnalyticsModule = chunkInfo.moduleIds.some((moduleId) => {
             const normalizedModuleId = moduleId.replaceAll('\\', '/').toLowerCase()
-            return ['analytics', 'openpanel', 'posthog'].some(name => normalizedModuleId.includes(name))
+            return ['analytics', 'posthog'].some(name => normalizedModuleId.includes(name))
           })
 
           // Only analytics/provider chunks receive the manual neutral mapping;

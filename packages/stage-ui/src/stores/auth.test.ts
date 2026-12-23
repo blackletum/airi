@@ -162,6 +162,27 @@ describe('auth store sign-in requests', () => {
     await authStore.clearAllAuthState()
   })
 
+  it('marks the session as restored after the startup request ends, for every caller', async () => {
+    storage.values.set('auth/v1/token', 'persisted-access-token')
+    let answer!: (value: null) => void
+    vi.mocked(requestAuthSession).mockReturnValueOnce(new Promise((resolve) => {
+      answer = resolve
+    }))
+    const authStore = useAuthStore()
+
+    const first = authStore.initialize()
+    const second = authStore.initialize()
+    await vi.waitFor(() => expect(requestAuthSession).toHaveBeenCalled())
+    expect(authStore.sessionRestored).toBe(false)
+
+    answer(null)
+    await second
+
+    expect(authStore.sessionRestored).toBe(true)
+    expect(requestAuthSession).toHaveBeenCalledTimes(1)
+    await first
+  })
+
   it('loads persisted credentials only when the store initializes', async () => {
     storage.values.set('auth/v1/token', 'persisted-access-token')
     storage.values.set('auth/v1/refresh-token', 'persisted-refresh-token')
@@ -189,6 +210,23 @@ describe('auth store sign-in requests', () => {
     expect(authStore.capacitorPercent).toBe(40)
     expect(authStore.capacitorRechargesAt).toBe('2026-10-11T06:00:00.000Z')
     expect(authStore.fallbackToFlux).toBe(true)
+  })
+
+  it('keeps the last balance when the balance request cannot reach the server', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ flux: 5, capacitorPercent: 40, capacitorRechargesAt: null, fallbackToFlux: false })))
+    const authStore = useAuthStore()
+    authStore.$patch({ user, session })
+    await authStore.updateCredits()
+
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('Failed to fetch')
+    }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await expect(authStore.updateCredits()).resolves.toBeUndefined()
+    expect(authStore.credits).toBe(5)
+    expect(warn).toHaveBeenCalledOnce()
+    warn.mockRestore()
   })
 
   it('does not persist state patches received from another window', async () => {

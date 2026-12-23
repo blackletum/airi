@@ -1,7 +1,7 @@
 {
   "name": "@proj-airi/api-server",
   "type": "module",
-  "version": "0.16.0",
+  "version": "0.16.2",
   "private": true,
   "exports": {
     "./app-type": "./src/app-type.ts"
@@ -30,7 +30,6 @@
     "@hono/otel": "catalog:",
     "@moeru/eventa": "catalog:",
     "@moeru/std": "catalog:",
-    "@openpanel/sdk": "catalog:",
     "@opentelemetry/api": "catalog:",
     "@opentelemetry/api-logs": "catalog:",
     "@opentelemetry/exporter-logs-otlp-proto": "catalog:",
@@ -52,7 +51,7 @@
     "@proj-airi/backend-shared": "workspace:*",
     "@proj-airi/server-sdk-shared": "workspace:*",
     "@proj-airi/trace-kit": "workspace:^",
-    "@xsai/shared-stream": "catalog:",
+    "@xsai/shared": "catalog:",
     "date-fns": "catalog:",
     "drizzle-orm": "catalog:",
     "drizzle-valibot": "catalog:",

@@ -1,4 +1,7 @@
-import { createOpenAI } from '@xsai-ext/providers/create'
+import type { HttpOptions } from '@xsai/shared'
+
+import { createOpenAICompatibleProvider } from '@proj-airi/provider-inference'
+import { fetchWithResponseTimeout, GENERATION_RESPONSE_TIMEOUT_MS } from '@proj-airi/stage-shared/request-timeout'
 import { isAfter } from 'date-fns'
 import { getActivePinia } from 'pinia'
 
@@ -12,6 +15,42 @@ import { AIRI_CHAT_SESSION_ID_HEADER } from '../../../product-signals/headers'
 
 export const OFFICIAL_ICON = 'i-solar:star-bold-duotone'
 
+/** Passes a request body through and resolves `ended` when the body ends, fails, or is cancelled. */
+function trackUploadEnd(body: ReadableStream<Uint8Array>): { body: ReadableStream<Uint8Array>, ended: Promise<void> } {
+  let markEnded: () => void = () => {}
+  const ended = new Promise<void>(resolve => markEnded = resolve)
+  const reader = body.getReader()
+  return {
+    ended,
+    body: new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read()
+          if (done) {
+            controller.close()
+            markEnded()
+            return
+          }
+          controller.enqueue(value)
+        }
+        catch (error) {
+          controller.error(error)
+          markEnded()
+        }
+      },
+      async cancel(reason) {
+        markEnded()
+        await reader.cancel(reason)
+      },
+    }),
+  }
+}
+
+/**
+ * Builds the fetch of the official generation providers: chat, speech, and transcription.
+ *
+ * Each request waits {@link GENERATION_RESPONSE_TIMEOUT_MS} for the response headers. A streamed body has no limit.
+ */
 export function withCredentials() {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
     const headers = new Headers(init?.headers)
@@ -30,9 +69,16 @@ export function withCredentials() {
     if (init?.body instanceof ReadableStream) {
       const backend = getAuthSessionBackend()
       requestInit.duplex = 'half'
+      const body = init.body
+      // Chromium answers a half-duplex upload only after the body ends. A live microphone upload can last
+      // minutes, so the response deadline starts when the upload ends.
+      const sendUpload = () => {
+        const upload = trackUploadEnd(body)
+        return fetchWithResponseTimeout(globalThis.fetch, input, { ...requestInit, body: upload.body }, GENERATION_RESPONSE_TIMEOUT_MS, { startAfter: upload.ended })
+      }
       if (backend?.mode === 'cookie') {
         requestInit.credentials = 'include'
-        return globalThis.fetch(input, requestInit)
+        return sendUpload()
       }
       // ReadableStream bodies cannot be replayed on 401, so refresh an expired token before sending.
       const authStore = activePinia ? useAuthStore() : null
@@ -59,33 +105,68 @@ export function withCredentials() {
       }
       if (token)
         headers.set('Authorization', `Bearer ${token}`)
-      return globalThis.fetch(input, requestInit)
+      return sendUpload()
     }
 
     if (activePinia)
-      return authedFetch(input, requestInit)
+      return authedFetch(input, requestInit, { responseTimeoutMs: GENERATION_RESPONSE_TIMEOUT_MS })
 
     const token = getAuthToken()
     if (token)
       headers.set('Authorization', `Bearer ${token}`)
-    return globalThis.fetch(input, requestInit)
+    return fetchWithResponseTimeout(globalThis.fetch, input, requestInit, GENERATION_RESPONSE_TIMEOUT_MS)
   }
 }
 
-export function createOfficialOpenAIProvider() {
-  return createOpenAI('', `${SERVER_URL}/api/v1/openai/`)
+/**
+ * Adapts {@link withCredentials} to the xsAI v1 fetch signature `(request) => Promise<Response>`.
+ * Speech and chat bodies are JSON. Multipart bodies keep their form data.
+ */
+export function withCredentialsFetch(): HttpOptions['fetch'] {
+  const fetchWithCredentials = withCredentials()
+  return async (request: Request) => {
+    const init: RequestInit = {
+      headers: request.headers,
+      method: request.method,
+      signal: request.signal,
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD' && request.body) {
+      const contentType = request.headers.get('content-type') ?? ''
+      init.body = contentType.includes('multipart/form-data')
+        ? await request.clone().formData()
+        : await request.clone().text()
+    }
+    return fetchWithCredentials(request.url, init)
+  }
+}
+
+export function createOfficialOpenAIProvider(options: {
+  protocol?: 'chat-completions' | 'responses'
+  webSearch?: (baseURL: string | URL) => boolean
+} = {}) {
+  return createOpenAICompatibleProvider({
+    apiKey: '',
+    baseURL: `${SERVER_URL}/api/v1/openai/`,
+    fetch: withCredentialsFetch(),
+    protocol: options.protocol,
+    webSearch: options.webSearch,
+  })
 }
 
 /**
- * Provider scoped to the audio surface (`/api/v1/audio/`). The OpenAI helper
- * (`createOpenAI`) builds upstream URLs as `<baseURL><resource>`, where
- * `<resource>` is e.g. `audio/speech`. We point baseURL at `/api/v1/` so the
- * generated URL is `/api/v1/audio/speech` — matching the audio routes
- * mounted in app.ts after they were split out of `/api/v1/openai/`.
+ * Provider scoped to the audio surface (`/api/v1/audio/`). The OpenAI-compatible
+ * provider builds upstream URLs as `<baseURL><resource>`, where `<resource>` is
+ * e.g. `audio/speech`. We point baseURL at `/api/v1/` so the generated URL is
+ * `/api/v1/audio/speech` — matching the audio routes mounted in app.ts after
+ * they were split out of `/api/v1/openai/`.
  *
- * Returned provider still exposes the OpenAI-shaped `.speech()` API so xsai's
+ * The returned provider exposes a v1 `.speech()` model factory so xsAI's
  * `generateSpeech()` can consume it directly.
  */
 export function createOfficialAudioProvider() {
-  return createOpenAI('', `${SERVER_URL}/api/v1/`)
+  return createOpenAICompatibleProvider({
+    apiKey: '',
+    baseURL: `${SERVER_URL}/api/v1/`,
+    fetch: withCredentialsFetch(),
+  })
 }

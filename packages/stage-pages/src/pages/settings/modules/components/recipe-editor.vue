@@ -3,10 +3,11 @@ import type { RecipeHostLane } from '@proj-airi/core-agent'
 import type { CardStorageDeclaration } from '@proj-airi/stage-ui/libs/bubble-cards/script'
 import type { RecipeContentKey } from '@proj-airi/stage-ui/libs/recipe-content'
 import type { CardTimerView } from '@proj-airi/stage-ui/stores/chat/card-runtime'
-import type { DecisionAction, Recipe, RecipeEditResult, RecipeFields, RecipeGrant, RecipePermission } from '@proj-airi/stage-ui/stores/recipes'
+import type { DecisionAction, Recipe, RecipeAddResult, RecipeEditResult, RecipeFields, RecipeGrant, RecipePermission } from '@proj-airi/stage-ui/stores/recipes'
 
 import type { AnswerRow, RecipeForm } from './recipe-drafts'
 
+import { bareCommandWordOf, commandWordsOf } from '@proj-airi/core-agent'
 import { isStageTamagotchi } from '@proj-airi/stage-shared'
 import { PROFILE_CHAT_SCOPE_ID } from '@proj-airi/stage-shared/storage'
 import { HOST_LANES } from '@proj-airi/stage-shared/terminal-approval'
@@ -14,7 +15,7 @@ import { CardTimerList, ChatRecipeCardsPreview } from '@proj-airi/stage-ui/compo
 import { CARD_HELD_KINDS } from '@proj-airi/stage-ui/libs/bubble-cards/card-ledger'
 import { storageOf } from '@proj-airi/stage-ui/libs/bubble-cards/recipe-card-check'
 import { formatBytes } from '@proj-airi/stage-ui/libs/inference'
-import { recipeContentOf } from '@proj-airi/stage-ui/libs/recipe-content'
+import { recipeContentOf, recipeWithName } from '@proj-airi/stage-ui/libs/recipe-content'
 import { timerRepeats, useCardRuntimeStore } from '@proj-airi/stage-ui/stores/chat/card-runtime'
 import { useRecipeStorageStore } from '@proj-airi/stage-ui/stores/recipe-storage'
 import { useRecipesStore } from '@proj-airi/stage-ui/stores/recipes'
@@ -43,11 +44,11 @@ const props = defineProps<{
    * resolves.
    */
   onChange?: (fields: RecipeChanges, shownModule: string | undefined, grants: readonly RecipeGrant[]) => Promise<RecipeEditResult>
+  /** Adds a new recipe with every field. The form stays with its edits when the result says `name-taken`. */
+  onSave?: (fields: RecipeFields & Pick<Recipe, 'keepsSessionMode'>) => Promise<RecipeAddResult>
 }>()
 
 const emit = defineEmits<{
-  /** A new recipe gives every field. */
-  (e: 'save', fields: RecipeFields & Pick<Recipe, 'keepsSessionMode'>): void
   /** The owner drops the edits. A new recipe leaves the page, and a stored one shows its saved fields again. */
   (e: 'discard'): void
   /** The owner approves the version that the form shows, a proposal or a new version. */
@@ -68,7 +69,16 @@ const edgeDuration = computed(() => reducedMotion.value === 'reduce' ? 0 : TRANS
 const recipeTimers = computed(() => props.recipe ? cardRuntime.timers.filter(timer => timer.recipeId === props.recipe?.id && timerRepeats(timer)) : NO_TIMERS)
 
 const { t, locale } = useI18n()
-const KEY = 'settings.pages.modules.memory-long-term.recipes'
+const laneLabels = computed(() => ({
+  terminal: t('settings.pages.modules.memory-long-term.recipes.session_mode.lanes.terminal'),
+  computer_use: t('settings.pages.modules.memory-long-term.recipes.session_mode.lanes.computer_use'),
+}))
+const permissionLabels = computed(() => ({
+  network: t('settings.pages.modules.memory-long-term.recipes.permissions.kinds.network'),
+  files: t('settings.pages.modules.memory-long-term.recipes.permissions.kinds.files'),
+  model: t('settings.pages.modules.memory-long-term.recipes.permissions.kinds.model'),
+  timers: t('settings.pages.modules.memory-long-term.recipes.permissions.kinds.timers'),
+}))
 
 /** The cards preview waits this long after the last keystroke before it loads the code again. */
 const PREVIEW_DEBOUNCE_MS = 400
@@ -114,11 +124,13 @@ function rowsFrom(decision: NonNullable<Recipe['decision']>): AnswerRow[] {
 /** The form of a stored recipe, or of a new one. It is also the baseline that tells whether the form changed. */
 function formOf(recipe: Recipe | undefined): RecipeForm {
   const decision = recipe?.decision
+  const words = commandWordsOf(recipe?.keywords ?? [])
   return {
     name: recipe?.name ?? '',
     description: recipe?.description ?? '',
     instructions: recipe?.instructions ?? '',
-    keywords: recipe?.keywords.length ? [...recipe.keywords] : [''],
+    // The field shows `/` outside the box, so each row holds the code word in its standard form without the slash.
+    keywords: words.length ? words.map(bareCommandWordOf) : [''],
     background: recipe?.background ?? false,
     module: recipe?.module ?? '',
     cards: (recipe?.cards ?? []).map(card => ({ name: card.name, exampleData: JSON.stringify(card.example.data, null, 2), exampleText: card.example.text })),
@@ -272,7 +284,7 @@ const storageSummary = computed(() => {
   const record = storedRecord.value
   if (!record)
     return undefined
-  return t(`${KEY}.code.storage.summary`, {
+  return t('settings.pages.modules.memory-long-term.recipes.code.storage.summary', {
     size: formatBytes(new TextEncoder().encode(JSON.stringify(record.value)).length),
     time: intlFormatDistance(record.updatedAt, Date.now(), { locale: locale.value }),
     version: record.version,
@@ -287,10 +299,10 @@ const storageUnread = computed(() => {
   // The code of a waiting change runs only after approval, so its message says what the approval loses.
   const change = Boolean(props.recipe?.replaces)
   if (!declared)
-    return t(change ? `${KEY}.code.storage.change_not_declared` : `${KEY}.code.storage.not_declared`)
+    return change ? t('settings.pages.modules.memory-long-term.recipes.code.storage.change_not_declared') : t('settings.pages.modules.memory-long-term.recipes.code.storage.not_declared')
   if (record.version === declared.version || declared.migrates)
     return undefined
-  return t(change ? `${KEY}.code.storage.change_old_version` : `${KEY}.code.storage.old_version`)
+  return change ? t('settings.pages.modules.memory-long-term.recipes.code.storage.change_old_version') : t('settings.pages.modules.memory-long-term.recipes.code.storage.old_version')
 })
 const storageOpen = ref(false)
 // Clearing deletes the data at once, so it takes two presses. Like the delete of a recipe, a mouse that leaves the
@@ -322,21 +334,22 @@ function setQuestionType(type: RecipeForm['questionType']) {
   form.answers = [emptyRow(), emptyRow()]
 }
 
-const words = computed(() => form.keywords.map(word => word.trim()).filter(Boolean))
+/** The code words in their standard form, as the recipe stores them. */
+const words = computed(() => commandWordsOf(form.keywords))
 
-const questionTypeOptions = computed(() => (['noul', 'choice'] as const).map(type => ({ label: t(`${KEY}.decision.type.${type}`), value: type })))
+const questionTypeOptions = computed(() => (['noul', 'choice'] as const).map(type => ({ label: type === 'choice' ? t('settings.pages.modules.memory-long-term.recipes.decision.type.choice') : t('settings.pages.modules.memory-long-term.recipes.decision.type.noul'), value: type })))
 const actionOptions = computed(() => [
-  { label: t(`${KEY}.decision.action.reply`), value: 'reply' },
-  { label: t(`${KEY}.decision.action.stay_quiet`), value: 'stay-quiet' },
-  { label: t(`${KEY}.decision.action.hint`), value: 'hint' },
-  { label: t(`${KEY}.decision.action.recipe`), value: 'recipe' },
+  { label: t('settings.pages.modules.memory-long-term.recipes.decision.action.reply'), value: 'reply' },
+  { label: t('settings.pages.modules.memory-long-term.recipes.decision.action.stay_quiet'), value: 'stay-quiet' },
+  { label: t('settings.pages.modules.memory-long-term.recipes.decision.action.hint'), value: 'hint' },
+  { label: t('settings.pages.modules.memory-long-term.recipes.decision.action.recipe'), value: 'recipe' },
 ])
 const recipeOptions = computed(() => props.targets.filter(target => target.id !== props.recipe?.id).map(target => ({ label: target.name, value: target.id })))
 
 function answerLabel(index: number) {
   if (form.questionType === 'noul')
-    return t(index === 0 ? `${KEY}.decision.yes_means` : `${KEY}.decision.no_means`)
-  return t(`${KEY}.decision.option`)
+    return index === 0 ? t('settings.pages.modules.memory-long-term.recipes.decision.yes_means') : t('settings.pages.modules.memory-long-term.recipes.decision.no_means')
+  return t('settings.pages.modules.memory-long-term.recipes.decision.option')
 }
 
 /** Answer keys are true and false, or option names. */
@@ -381,15 +394,20 @@ function nameTaken(index: number) {
   return Boolean(name) && form.cards.some((other, otherIndex) => otherIndex !== index && other.name.trim() === name)
 }
 
+/**
+ * Whether another recipe has the name of the form. No two recipes share a name. A change that waits takes the name for
+ * the recipe that it changes.
+ */
+const recipeNameTaken = computed(() => Boolean(recipeWithName(form.name, recipesStore.recipes, props.recipe?.replaces ?? props.recipe?.id)))
+
 const canSave = computed(() => {
-  if (!form.name.trim())
+  if (!form.name.trim() || recipeNameTaken.value)
     return false
   // Both styles of recipe can bring code and cards, so the cards of both must read.
   if (!form.cards.every((card, index) => card.name.trim() && !nameTaken(index) && card.exampleText.trim() && parsedData(card.exampleData)))
     return false
-  // A decision runs only after one of its keywords matches, so it needs keywords.
   if (props.type === 'decision') {
-    return Boolean(form.question.trim()) && words.value.length > 0
+    return Boolean(form.question.trim())
       && form.answers.every(row => row.meaning.trim() && (row.action !== 'hint' || row.hint.trim()) && (row.action !== 'recipe' || row.recipeId))
   }
   return Boolean(form.instructions.trim())
@@ -468,8 +486,14 @@ async function save() {
   if (!canSave.value || saving.value)
     return
   if (!props.recipe) {
+    saving.value = true
+    const result = await props.onSave?.({ ...contentOf(), ...lanesOf() }).finally(() => {
+      saving.value = false
+    })
+    // Another recipe took the name after the form checked it. The store read it, so the form shows the conflict.
+    if (result === 'name-taken')
+      return
     added = true
-    emit('save', { ...contentOf(), ...lanesOf() })
     drafts.delete(draftKey)
     return
   }
@@ -484,7 +508,7 @@ async function save() {
   }
   catch (error) {
     console.warn('[recipes] The recipe did not save:', error)
-    toast.error(t(`${KEY}.save_failed`))
+    toast.error(t('settings.pages.modules.memory-long-term.recipes.save_failed'))
   }
   finally {
     saving.value = false
@@ -526,15 +550,15 @@ function discard() {
       />
       <div :class="['min-w-0 flex-1', 'flex flex-col', 'gap-0.5']">
         <p :class="['text-xs font-medium', waiting === 'version' ? 'text-red-600 dark:text-red-400' : 'text-neutral-700 dark:text-neutral-300']">
-          {{ waiting === 'version' ? t(`${KEY}.new_version_note`) : t(`${KEY}.pending_short`) }}
+          {{ waiting === 'version' ? t('settings.pages.modules.memory-long-term.recipes.new_version_note') : t('settings.pages.modules.memory-long-term.recipes.pending_short') }}
         </p>
         <p v-if="dirty" :class="['text-xs', 'text-neutral-500 dark:text-neutral-400']">
-          {{ t(`${KEY}.approve_unsaved`) }}
+          {{ t('settings.pages.modules.memory-long-term.recipes.approve_unsaved') }}
         </p>
       </div>
       <div :class="['flex items-center', 'gap-2']">
-        <Button size="sm" icon="i-mingcute:close-line" :label="t(`${KEY}.reject`)" @click="emit('reject')" />
-        <Button size="sm" variant="primary" icon="i-mingcute:check-line" :label="t(`${KEY}.approve`)" :disabled="dirty || saving" @click="base && emit('approve', cloneDeep(recipeContentOf(base)))" />
+        <Button size="sm" icon="i-mingcute:close-line" :label="t('settings.pages.modules.memory-long-term.recipes.reject')" @click="emit('reject')" />
+        <Button size="sm" variant="primary" icon="i-mingcute:check-line" :label="t('settings.pages.modules.memory-long-term.recipes.approve')" :disabled="dirty || saving" @click="base && emit('approve', cloneDeep(recipeContentOf(base)))" />
       </div>
     </div>
     <!--
@@ -544,23 +568,26 @@ function discard() {
     -->
     <div :class="['grid items-start', 'gap-x-8 gap-y-4', 'grid-cols-1 lg:grid-cols-[minmax(0,32rem)_minmax(0,1fr)]', hasCode ? 'lg:grid-rows-[auto_auto_1fr]' : 'lg:grid-rows-[auto_1fr]']">
       <div :class="['flex flex-col', 'gap-4', 'lg:col-start-1']">
-        <FieldInput v-model="form.name" :label="t(`${KEY}.add.name`)" />
-        <FieldInput v-model="form.description" :label="t(`${KEY}.add.description`)" />
+        <FieldInput v-model="form.name" :label="t('settings.pages.modules.memory-long-term.recipes.add.name')" />
+        <p v-if="recipeNameTaken" :class="['-mt-2 text-xs', 'text-neutral-500 dark:text-neutral-400']">
+          {{ t('settings.pages.modules.memory-long-term.recipes.add.name_taken') }}
+        </p>
+        <FieldInput v-model="form.description" :label="t('settings.pages.modules.memory-long-term.recipes.add.description')" />
         <template v-if="type === 'instructions'">
-          <FieldValues v-model="form.keywords" :required="false" :label="t(`${KEY}.add.keywords.label`)">
+          <FieldValues v-model="form.keywords" value-prefix="/" :required="false" :label="t('settings.pages.modules.memory-long-term.recipes.add.keywords.label')">
             <template #description>
-              <span :class="['text-wrap']">{{ t(`${KEY}.add.keywords.description`) }}</span>
+              <span :class="['text-wrap']">{{ t('settings.pages.modules.memory-long-term.recipes.add.keywords.description') }}</span>
             </template>
           </FieldValues>
         </template>
         <template v-else>
-          <FieldInput v-model="form.question" :label="t(`${KEY}.decision.question`)" />
-          <FieldSelect :model-value="form.questionType" :label="t(`${KEY}.decision.type.label`)" :options="questionTypeOptions" @update:model-value="value => setQuestionType(value as RecipeForm['questionType'])" />
+          <FieldInput v-model="form.question" :label="t('settings.pages.modules.memory-long-term.recipes.decision.question')" />
+          <FieldSelect :model-value="form.questionType" :label="t('settings.pages.modules.memory-long-term.recipes.decision.type.label')" :options="questionTypeOptions" @update:model-value="value => setQuestionType(value as RecipeForm['questionType'])" />
         </template>
       </div>
 
       <div :class="['flex flex-col', 'gap-4', hasCode ? 'lg:col-start-1' : 'lg:col-start-2 lg:row-start-1 lg:row-span-2']">
-        <FieldTextArea v-if="type === 'instructions'" v-model="form.instructions" :rows="hasCode ? 6 : 16" :required="false" :label="t(`${KEY}.add.instructions`)" textarea-class="!text-wrap" />
+        <FieldTextArea v-if="type === 'instructions'" v-model="form.instructions" :rows="hasCode ? 6 : 16" :required="false" :label="t('settings.pages.modules.memory-long-term.recipes.add.instructions')" textarea-class="!text-wrap" />
         <template v-else>
           <ol :class="['flex flex-col', 'gap-3']">
             <li
@@ -569,30 +596,30 @@ function discard() {
               :class="['flex flex-col', 'gap-3', 'rounded-lg', 'bg-neutral-100 dark:bg-neutral-900/60', 'p-3']"
             >
               <FieldInput v-model="row.meaning" :label="answerLabel(index)" />
-              <FieldSelect v-model="row.action" :label="t(`${KEY}.decision.action.label`)" :options="actionOptions" />
-              <FieldInput v-if="row.action === 'hint'" v-model="row.hint" :label="t(`${KEY}.decision.hint_text`)" />
-              <FieldSelect v-if="row.action === 'recipe'" v-model="row.recipeId" :label="t(`${KEY}.decision.target_recipe`)" :options="recipeOptions" />
+              <FieldSelect v-model="row.action" :label="t('settings.pages.modules.memory-long-term.recipes.decision.action.label')" :options="actionOptions" />
+              <FieldInput v-if="row.action === 'hint'" v-model="row.hint" :label="t('settings.pages.modules.memory-long-term.recipes.decision.hint_text')" />
+              <FieldSelect v-if="row.action === 'recipe'" v-model="row.recipeId" :label="t('settings.pages.modules.memory-long-term.recipes.decision.target_recipe')" :options="recipeOptions" />
               <div v-if="form.questionType !== 'noul' && form.answers.length > 2">
-                <Button size="sm" icon="i-mingcute:delete-2-line" :label="t(`${KEY}.decision.remove_option`)" @click="form.answers.splice(index, 1)" />
+                <Button size="sm" icon="i-mingcute:delete-2-line" :label="t('settings.pages.modules.memory-long-term.recipes.decision.remove_option')" @click="form.answers.splice(index, 1)" />
               </div>
             </li>
           </ol>
           <div v-if="form.questionType !== 'noul'">
-            <Button size="sm" icon="i-mingcute:add-circle-line" :label="t(`${KEY}.decision.add_option`)" @click="form.answers.push(emptyRow())" />
+            <Button size="sm" icon="i-mingcute:add-circle-line" :label="t('settings.pages.modules.memory-long-term.recipes.decision.add_option')" @click="form.answers.push(emptyRow())" />
           </div>
         </template>
       </div>
 
       <div :class="['flex flex-col', 'gap-4', 'lg:col-start-1']">
-        <FieldCheckbox v-if="type === 'instructions'" v-model="form.background" :label="t(`${KEY}.background.label`)" :description="t(`${KEY}.background.description`)" />
+        <FieldCheckbox v-if="type === 'instructions'" v-model="form.background" :label="t('settings.pages.modules.memory-long-term.recipes.background.label')" :description="t('settings.pages.modules.memory-long-term.recipes.background.description')" />
         <template v-else>
-          <FieldValues v-model="form.keywords" :required="false" :label="t(`${KEY}.add.keywords.label`)">
+          <FieldValues v-model="form.keywords" value-prefix="/" :required="false" :label="t('settings.pages.modules.memory-long-term.recipes.add.keywords.label')">
             <template #description>
-              <span :class="['text-wrap']">{{ t(`${KEY}.decision.keywords`) }}</span>
+              <span :class="['text-wrap']">{{ t('settings.pages.modules.memory-long-term.recipes.decision.keywords') }}</span>
             </template>
           </FieldValues>
           <p :class="['text-xs', 'text-neutral-500 dark:text-neutral-400']">
-            {{ t(`${KEY}.decision.note`) }}
+            {{ t('settings.pages.modules.memory-long-term.recipes.decision.note') }}
           </p>
         </template>
 
@@ -600,10 +627,10 @@ function discard() {
         <section v-if="form.permissions.length" :class="['flex flex-col', 'gap-2']">
           <div>
             <h2 :class="['text-sm font-medium']">
-              {{ t(`${KEY}.permissions.title`) }}
+              {{ t('settings.pages.modules.memory-long-term.recipes.permissions.title') }}
             </h2>
             <p :class="['text-xs', 'text-neutral-500 dark:text-neutral-400']">
-              {{ t(`${KEY}.permissions.description`) }}
+              {{ t('settings.pages.modules.memory-long-term.recipes.permissions.description') }}
             </p>
           </div>
           <div :class="['flex flex-col', 'gap-1', 'rounded-lg', 'bg-neutral-100 dark:bg-neutral-900/60', 'p-1.5']">
@@ -611,20 +638,20 @@ function discard() {
               <span :class="[PERMISSION_ICONS[permission.kind], 'shrink-0 text-lg', 'text-neutral-500 dark:text-neutral-400']" aria-hidden="true" />
               <div :class="['min-w-0 flex-1']">
                 <div :class="['text-sm font-medium']">
-                  {{ t(`${KEY}.permissions.kinds.${permission.kind}`) }}
+                  {{ permissionLabels[permission.kind] }}
                 </div>
                 <div :class="['text-xs', 'text-neutral-500 dark:text-neutral-400']">
                   {{ permission.purpose }}
                 </div>
                 <!-- The owner picks each file to open and saves each file, so files have no switch. -->
                 <div v-if="!HELD_KINDS.has(permission.kind)" :class="['text-xs', 'text-neutral-400 dark:text-neutral-500']">
-                  {{ t(`${KEY}.permissions.files_note`) }}
+                  {{ t('settings.pages.modules.memory-long-term.recipes.permissions.files_note') }}
                 </div>
               </div>
-              <Checkbox v-if="recipe?.approved && HELD_KINDS.has(permission.kind)" v-model="permission.allowed" :aria-label="t(`${KEY}.permissions.always`, { name: t(`${KEY}.permissions.kinds.${permission.kind}`) })" />
+              <Checkbox v-if="recipe?.approved && HELD_KINDS.has(permission.kind)" v-model="permission.allowed" :aria-label="t('settings.pages.modules.memory-long-term.recipes.permissions.always', { name: permissionLabels[permission.kind] })" />
             </div>
             <p :class="['px-2 pb-1', 'text-xs', 'text-neutral-400 dark:text-neutral-500']">
-              {{ recipe?.approved ? t(`${KEY}.permissions.approved_note`) : t(`${KEY}.permissions.pending_note`) }}
+              {{ recipe?.approved ? t('settings.pages.modules.memory-long-term.recipes.permissions.approved_note') : t('settings.pages.modules.memory-long-term.recipes.permissions.pending_note') }}
             </p>
           </div>
         </section>
@@ -638,7 +665,7 @@ function discard() {
           <TransitionVertical :duration="edgeDuration">
             <section v-if="recipeTimers.length" :class="['flex flex-col', 'gap-2', 'pt-4']">
               <h2 :class="['text-sm font-medium']">
-                {{ t(`${KEY}.repeating_timers`) }}
+                {{ t('settings.pages.modules.memory-long-term.recipes.repeating_timers') }}
               </h2>
               <CardTimerList :timers="recipeTimers" :grouped="false" :show-recipe="false" />
             </section>
@@ -649,23 +676,23 @@ function discard() {
         <section v-if="sessionModeShown" :class="['flex flex-col', 'gap-2']">
           <div>
             <h2 :class="['text-sm font-medium']">
-              {{ t(`${KEY}.session_mode.title`) }}
+              {{ t('settings.pages.modules.memory-long-term.recipes.session_mode.title') }}
             </h2>
             <p :class="['text-xs', 'text-neutral-500 dark:text-neutral-400']">
-              {{ t(`${KEY}.session_mode.description`) }}
+              {{ t('settings.pages.modules.memory-long-term.recipes.session_mode.description') }}
             </p>
           </div>
           <div :class="['flex flex-col', 'gap-1', 'rounded-lg', 'bg-neutral-100 dark:bg-neutral-900/60', 'p-1.5']">
             <div v-for="lane in LANES" :key="lane" :class="['flex items-center', 'gap-3', 'px-2 py-1.5']">
               <span :class="[HOST_LANE_ICONS[lane], 'shrink-0 text-lg', 'text-neutral-500 dark:text-neutral-400']" aria-hidden="true" />
               <div :class="['min-w-0 flex-1', 'text-sm font-medium']">
-                {{ t(`${KEY}.session_mode.lanes.${lane}`) }}
+                {{ laneLabels[lane] }}
               </div>
-              <Checkbox v-model="form.keepsSessionMode[lane]" :aria-label="t(`${KEY}.session_mode.keep`, { name: t(`${KEY}.session_mode.lanes.${lane}`) })" />
+              <Checkbox v-model="form.keepsSessionMode[lane]" :aria-label="t('settings.pages.modules.memory-long-term.recipes.session_mode.keep', { name: laneLabels[lane] })" />
             </div>
           </div>
           <p v-if="lanesLeft" :class="['text-xs', 'text-amber-600 dark:text-amber-400']">
-            {{ t(`${KEY}.session_mode.code_changed`) }}
+            {{ t('settings.pages.modules.memory-long-term.recipes.session_mode.code_changed') }}
           </p>
         </section>
       </div>
@@ -674,10 +701,10 @@ function discard() {
         <section :class="['flex flex-col', 'gap-2']">
           <div>
             <h2 :class="['text-sm font-medium']">
-              {{ t(`${KEY}.code.module`) }}
+              {{ t('settings.pages.modules.memory-long-term.recipes.code.module') }}
             </h2>
             <p :class="['text-xs', 'text-neutral-500 dark:text-neutral-400']">
-              {{ t(`${KEY}.code.module_description`) }}
+              {{ t('settings.pages.modules.memory-long-term.recipes.code.module_description') }}
             </p>
           </div>
           <!-- The lines do not wrap, so the numbers in the gutter stay beside their lines. The gutter follows the scroll. -->
@@ -687,7 +714,7 @@ function discard() {
               v-model="form.module"
               spellcheck="false"
               wrap="off"
-              :aria-label="t(`${KEY}.code.module`)"
+              :aria-label="t('settings.pages.modules.memory-long-term.recipes.code.module')"
               :class="['resize-none', 'border-none bg-transparent outline-none', 'py-2.5 px-3', 'whitespace-pre', 'text-neutral-800 dark:text-neutral-100']"
               @scroll="syncGutter"
             />
@@ -697,10 +724,10 @@ function discard() {
         <section :class="['flex flex-col', 'gap-2']">
           <div>
             <h2 :class="['text-sm font-medium']">
-              {{ t(`${KEY}.code.cards`) }}
+              {{ t('settings.pages.modules.memory-long-term.recipes.code.cards') }}
             </h2>
             <p :class="['text-xs', 'text-neutral-500 dark:text-neutral-400']">
-              {{ t(`${KEY}.code.cards_description`) }}
+              {{ t('settings.pages.modules.memory-long-term.recipes.code.cards_description') }}
             </p>
           </div>
           <div
@@ -709,15 +736,15 @@ function discard() {
             :class="['grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_22.5rem]', 'items-start gap-4', 'rounded-xl', 'bg-neutral-100 dark:bg-neutral-900/60', 'p-3']"
           >
             <div :class="['flex flex-col', 'gap-3']">
-              <FieldInput v-model="card.name" :label="t(`${KEY}.code.card_name`)" />
+              <FieldInput v-model="card.name" :label="t('settings.pages.modules.memory-long-term.recipes.code.card_name')" />
               <p v-if="nameTaken(index)" :class="['-mt-2 text-xs', 'text-neutral-500 dark:text-neutral-400']">
-                {{ t(`${KEY}.code.name_taken`) }}
+                {{ t('settings.pages.modules.memory-long-term.recipes.code.name_taken') }}
               </p>
-              <FieldTextArea v-model="card.exampleData" :rows="5" :label="t(`${KEY}.code.example_data`)" textarea-class="font-mono text-xs" />
+              <FieldTextArea v-model="card.exampleData" :rows="5" :label="t('settings.pages.modules.memory-long-term.recipes.code.example_data')" textarea-class="font-mono text-xs" />
               <p v-if="!parsedData(card.exampleData)" :class="['-mt-2 text-xs', 'text-neutral-500 dark:text-neutral-400']">
-                {{ t(`${KEY}.code.invalid_json`) }}
+                {{ t('settings.pages.modules.memory-long-term.recipes.code.invalid_json') }}
               </p>
-              <FieldInput v-model="card.exampleText" :label="t(`${KEY}.code.example_text`)" />
+              <FieldInput v-model="card.exampleText" :label="t('settings.pages.modules.memory-long-term.recipes.code.example_text')" />
             </div>
             <ChatRecipeCardsPreview
               v-if="preview.cards.some(item => item.name === card.name.trim())"
@@ -729,15 +756,15 @@ function discard() {
         <section v-if="storageShown" :class="['flex flex-col', 'gap-2']">
           <div>
             <h2 :class="['text-sm font-medium']">
-              {{ t(`${KEY}.code.storage.title`) }}
+              {{ t('settings.pages.modules.memory-long-term.recipes.code.storage.title') }}
             </h2>
             <p :class="['text-xs', 'text-neutral-500 dark:text-neutral-400']">
-              {{ t(`${KEY}.code.storage.description`) }}
+              {{ t('settings.pages.modules.memory-long-term.recipes.code.storage.description') }}
             </p>
           </div>
           <div :class="['flex flex-col', 'gap-2', 'rounded-xl', 'bg-neutral-100 dark:bg-neutral-900/60', 'p-3']">
             <p v-if="!storedRecord" :class="['text-xs', 'text-neutral-500 dark:text-neutral-400']">
-              {{ t(`${KEY}.code.storage.empty`) }}
+              {{ t('settings.pages.modules.memory-long-term.recipes.code.storage.empty') }}
             </p>
             <template v-else>
               <div :class="['flex flex-wrap items-center', 'gap-2']">
@@ -745,14 +772,14 @@ function discard() {
                 <Button
                   size="sm"
                   :icon="storageOpen ? 'i-mingcute:up-line' : 'i-mingcute:down-line'"
-                  :label="storageOpen ? t(`${KEY}.code.storage.hide`) : t(`${KEY}.code.storage.show`)"
+                  :label="storageOpen ? t('settings.pages.modules.memory-long-term.recipes.code.storage.hide') : t('settings.pages.modules.memory-long-term.recipes.code.storage.show')"
                   @click="storageOpen = !storageOpen"
                 />
                 <Button
                   size="sm"
                   :class="['ms-auto', clearArmed ? 'font-semibold text-red-500! dark:text-red-400!' : '']"
                   :icon="clearArmed ? 'i-mingcute:delete-2-fill' : 'i-mingcute:delete-2-line'"
-                  :label="clearArmed ? t(`${KEY}.code.storage.clear_confirm`) : t(`${KEY}.code.storage.clear`)"
+                  :label="clearArmed ? t('settings.pages.modules.memory-long-term.recipes.code.storage.clear_confirm') : t('settings.pages.modules.memory-long-term.recipes.code.storage.clear')"
                   @click="clearStorage"
                   @pointerleave="(event: PointerEvent) => event.pointerType === 'mouse' && (clearArmed = false)"
                   @blur="clearArmed = false"
@@ -780,18 +807,18 @@ function discard() {
       ]"
     >
       <p v-if="conflicts.length" :class="['mr-auto', 'text-xs', 'text-neutral-500 dark:text-neutral-400']">
-        {{ t(`${KEY}.edit_conflict`) }}
+        {{ t('settings.pages.modules.memory-long-term.recipes.edit_conflict') }}
       </p>
       <Button
         size="sm"
-        :label="recipe ? t(`${KEY}.discard`) : t(`${KEY}.cancel`)"
+        :label="recipe ? t('settings.pages.modules.memory-long-term.recipes.discard') : t('settings.pages.modules.memory-long-term.recipes.cancel')"
         :disabled="recipe ? !dirty : false"
         @click="discard"
       />
       <Button
         size="sm"
         variant="primary"
-        :label="recipe ? t(`${KEY}.save`) : t(`${KEY}.add.submit`)"
+        :label="recipe ? t('settings.pages.modules.memory-long-term.recipes.save') : t('settings.pages.modules.memory-long-term.recipes.add.submit')"
         :disabled="!canSave || saving || (recipe ? !dirty : false)"
         :loading="saving"
         @click="save"

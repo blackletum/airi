@@ -18,8 +18,6 @@ const recipesStore = useRecipesStore()
 const { recipes, decisionTargets } = storeToRefs(recipesStore)
 const { trackMemoryItemManaged } = useAnalytics()
 
-const KEY = 'settings.pages.modules.memory-long-term.recipes'
-
 const recipeId = computed(() => String((route.params as { recipeId?: string }).recipeId ?? ''))
 const recipe = computed(() => recipes.value.find(item => item.id === recipeId.value))
 /** Recipes that a decision answer can lead to: one with steps, or another decision. */
@@ -42,7 +40,11 @@ async function approve(shown: RecipeFields) {
   // The editor gives the version that its form shows, and the store saves nothing when the record differs from it.
   const result = await recipesStore.accept(current.id, shown)
   if (result === 'stale') {
-    toast.error(t(`${KEY}.approve_stale`, { name: current.name }))
+    toast.error(t('settings.pages.modules.memory-long-term.recipes.approve_stale', { name: current.name }))
+    return
+  }
+  if (result === 'name-taken') {
+    toast.error(t('settings.pages.modules.memory-long-term.recipes.approve_name_taken', { name: shown.name }))
     return
   }
   if (result === 'accepted' && current.replaces)
@@ -67,7 +69,9 @@ async function reject() {
  */
 async function save(fields: Partial<Omit<RecipeFields, 'permissions'>> & Pick<Recipe, 'keepsSessionMode'>, shownModule: string | undefined, grants: readonly RecipeGrant[]) {
   const result = await recipesStore.update(recipeId.value, fields, shownModule, grants)
-  trackMemoryItemManaged({ item_type: 'recipe', action: 'updated' })
+  // Only a save that wrote counts: a recipe that is gone and a name that another recipe has write nothing.
+  if (result === 'saved' || result === 'lanes-left')
+    trackMemoryItemManaged({ item_type: 'recipe', action: 'updated' })
   return result
 }
 </script>
@@ -84,7 +88,7 @@ async function save(fields: Partial<Omit<RecipeFields, 'permissions'>> & Pick<Re
     @reject="reject"
   />
   <p v-else-if="loaded" :class="['text-sm', 'text-neutral-500 dark:text-neutral-400']">
-    {{ t(`${KEY}.missing`) }}
+    {{ t('settings.pages.modules.memory-long-term.recipes.missing') }}
   </p>
 </template>
 

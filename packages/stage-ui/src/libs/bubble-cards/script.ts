@@ -106,6 +106,8 @@ export interface CardFetchRequest {
   body?: string
   /** The content type of the body. */
   type?: string
+  /** Why the host does not send this request. The card gets a refusal for it, so it never waits for an answer. */
+  refused?: string
 }
 
 /**
@@ -216,13 +218,20 @@ export function effectsOf(value: unknown, notes: string[] = []): CardEffects | u
   }
   const request = raw.fetch as Partial<Record<keyof CardFetchRequest, unknown>> | undefined
   if (typeof request === 'object' && request !== null && textOf(request.url) && textOf(request.name)) {
-    effects.fetch = {
-      url: request.url as string,
-      name: request.name as string,
-      method: request.method === 'POST' ? 'POST' : 'GET',
-      body: typeof request.body === 'string' ? request.body : undefined,
-      type: textOf(request.type) as string | undefined,
-    }
+    const name = request.name as string
+    // A method in any letter case counts, and a body of null is no body.
+    const method = typeof request.method === 'string' ? request.method.toUpperCase() : request.method ?? undefined
+    const body = request.body ?? undefined
+    // The host sends only these requests. Another one gets a note and a refusal instead of a request that the card did
+    // not make, so the card hears that it does not run.
+    let refused: string | undefined
+    if (method !== undefined && method !== 'GET' && method !== 'POST')
+      refused = `The fetch "${name}" does not run: \`method\` is "GET" or "POST".`
+    else if (body !== undefined && (typeof body !== 'string' || method !== 'POST'))
+      refused = `The fetch "${name}" does not run: \`body\` is text that only a POST sends, for example \`JSON.stringify(value)\` with the type "application/json".`
+    if (refused)
+      notes.push(refused)
+    effects.fetch = { url: request.url as string, name, method: method === 'POST' ? 'POST' : 'GET', body: body as string | undefined, type: textOf(request.type) as string | undefined, ...(refused ? { refused } : {}) }
   }
   const open = raw.open as { name?: unknown, accept?: unknown } | undefined
   if (typeof open === 'object' && open !== null && textOf(open.name))
@@ -413,6 +422,13 @@ export class CardScript {
     private readonly name: string,
   ) {}
 
+  /**
+   * The last view, until the current microtask ends. One render asks for the same view twice: the card table asks whether
+   * the script draws the part, and the card then draws it. Each call evaluates the module again, so the second one reads
+   * the first. A later render, for example on a tick of the clock, calls the script again.
+   */
+  private lastView: { input: string, value: unknown } | undefined
+
   /** How far ahead of the real time the clock of the calls reads, while `atTime` runs. */
   private clockShiftMs = 0
 
@@ -456,8 +472,13 @@ export class CardScript {
    * @default stored null
    */
   view(data: unknown, state: unknown, card?: string, stored: unknown = null): unknown {
-    const outcome = this.invoke(card ? ['cards', card, 'view'] : ['view'], [data, state, stored])
-    return 'value' in outcome ? outcome.value : undefined
+    const input = JSON.stringify([data ?? null, state ?? null, card ?? null, stored ?? null])
+    if (this.lastView?.input !== input) {
+      const outcome = this.invoke(card ? ['cards', card, 'view'] : ['view'], [data, state, stored])
+      this.lastView = { input, value: 'value' in outcome ? outcome.value : undefined }
+      queueMicrotask(() => this.lastView = undefined)
+    }
+    return this.lastView!.value
   }
 
   /**

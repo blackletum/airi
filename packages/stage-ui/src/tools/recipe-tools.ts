@@ -1,16 +1,15 @@
 import type { Recipe } from '@proj-airi/core-agent'
-import type { Tool } from '@xsai/shared-chat'
-import type { JsonSchema } from 'xsschema'
+import type { ExecutableTool, JSONSchema7 } from '@xsai/text'
 
 import type { CardScript } from '../libs/bubble-cards/script'
 
 import { errorMessageFrom } from '@moeru/std'
-import { rawTool } from '@xsai/tool'
+import { tool } from '@xsai/text'
 
 import { recipeScriptOf } from '../libs/bubble-cards/recipe-scripts'
 
 /** The JSON Schema of a tool whose module gives none: an object without fields. */
-const EMPTY_PARAMETERS: JsonSchema = { type: 'object', properties: {}, additionalProperties: false }
+const EMPTY_PARAMETERS: JSONSchema7 = { type: 'object', properties: {}, additionalProperties: false }
 
 /**
  * The part of a tool name that names its recipe. It comes from the id of the recipe, so a tool keeps its name when other
@@ -53,15 +52,37 @@ function freeToolName(name: string, taken: Set<string>) {
 }
 
 /**
- * Creates the tools that the modules of usable recipes export in `tools`. Each tool computes in QuickJS, for example the
- * rules of a game, and returns JSON for the model. It reaches nothing outside the runtime.
- *
- * A tool is named with `recipeToolName`, so two recipes can each have a tool of the same name. A module that does not
- * load gives no tools. `run(input, stored)` also reads the storage of its recipe, and only reads it. The tools keep the
- * module of the turn. A call runs only while `current` gives the recipe with that module.
+ * The map of each list of recipes, by the list. The host gives the registration of a turn and the manuals of that turn
+ * the same list of usable recipes, so both read one map. A change of any recipe gives a new list and a new map.
  */
-export async function createRecipeTools(recipes: readonly Recipe[], current: (id: string) => Recipe | undefined, stored: (recipe: Recipe, script: CardScript) => Promise<unknown>): Promise<Tool[]> {
-  const tools: Tool[] = []
+const namesOfList = new WeakMap<readonly Recipe[], Promise<Map<string, Map<string, string>>>>()
+
+/**
+ * The tool names of the modules of some recipes, by recipe id and then by the name in `tools`. A tool is named with
+ * `recipeToolName`, and a tool whose name an earlier one took gets `_2`, `_3`, and on, in the order of the recipes and of
+ * their tools. The registration of a run and the manual of a recipe read this one map, so the manual names the tool that
+ * runs. A module that does not load gives no names.
+ */
+export function recipeToolNamesOf(recipes: readonly Recipe[]): Promise<Map<string, Map<string, string>>> {
+  let names = namesOfList.get(recipes)
+  if (!names) {
+    const naming = nameTools(recipes)
+    const named = naming.then(result => result.names)
+    names = named
+    namesOfList.set(recipes, named)
+    // A module that did not load, for example past the time budget of its load, loads again on the next read, so its
+    // tools come back with the next turn.
+    void naming.then((result) => {
+      if (!result.complete && namesOfList.get(recipes) === named)
+        namesOfList.delete(recipes)
+    })
+  }
+  return names
+}
+
+async function nameTools(recipes: readonly Recipe[]): Promise<{ names: Map<string, Map<string, string>>, complete: boolean }> {
+  const names = new Map<string, Map<string, string>>()
+  let complete = true
   const taken = new Set<string>()
   for (const recipe of recipes.filter(recipe => recipe.module)) {
     let script: CardScript
@@ -70,15 +91,38 @@ export async function createRecipeTools(recipes: readonly Recipe[], current: (id
     }
     catch (error) {
       console.warn(`[recipes] The module of the recipe "${recipe.id}" did not load:`, errorMessageFrom(error))
+      complete = false
       continue
     }
-    for (const name of script.keys(['tools'])) {
+    names.set(recipe.id, new Map(script.keys(['tools']).map(name => [name, freeToolName(recipeToolName(recipeToolPrefix(recipe.id), name), taken)])))
+  }
+  return { names, complete }
+}
+
+/**
+ * Creates the tools that the modules of usable recipes export in `tools`. Each tool computes in QuickJS, for example the
+ * rules of a game, and returns JSON for the model. It reaches nothing outside the runtime.
+ *
+ * Each tool takes its name from `recipeToolNamesOf`, so two recipes can each have a tool of the same name. A module that
+ * does not load gives no tools. `run(input, stored)` also reads the storage of its recipe, and only reads it. The tools
+ * keep the module of the turn. A call runs only while `current` gives the recipe with that module.
+ */
+export async function createRecipeTools(recipes: readonly Recipe[], current: (id: string) => Recipe | undefined, stored: (recipe: Recipe, script: CardScript) => Promise<unknown>): Promise<ExecutableTool[]> {
+  const tools: ExecutableTool[] = []
+  const names = await recipeToolNamesOf(recipes)
+  for (const recipe of recipes) {
+    const toolNames = names.get(recipe.id)
+    if (!toolNames)
+      continue
+    // The names loaded this module, so the cache gives the same script.
+    const script = await recipeScriptOf(recipe)
+    for (const [name, toolName] of toolNames) {
       const description = script.read(['tools', name, 'description'])
       const parameters = script.read(['tools', name, 'parameters'])
-      tools.push(rawTool({
-        name: freeToolName(recipeToolName(recipeToolPrefix(recipe.id), name), taken),
+      tools.push(tool({
+        name: toolName,
         description: `${typeof description === 'string' ? description : name} (A tool of the recipe "${recipe.name}".)`,
-        parameters: typeof parameters === 'object' && parameters !== null ? parameters as JsonSchema : EMPTY_PARAMETERS,
+        inputSchema: typeof parameters === 'object' && parameters !== null ? parameters as JSONSchema7 : EMPTY_PARAMETERS,
         // The module wrote the schema. Strict function calling needs every property in `required`, which a schema of a
         // module often leaves out, and a schema that the provider refuses fails every request of the chat.
         strict: false,

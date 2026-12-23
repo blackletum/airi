@@ -307,6 +307,7 @@ chat:
   judgment:
     running: 'Judging {name}'
     judged: 'Judged {name}'
+    reread: 'Asked {name} again'
     invalid: 'Could not judge {name}'
   judgment-tool-call:
     answer: Answer
@@ -317,6 +318,7 @@ chat:
     recipe-steps: 'Use recipe {name}'
     recipe-decision: 'Judge {name}'
     recipe-background: 'Hand to recipe {name}'
+    reread: The character had not read this version of the question, so it got the question again.
   recipe:
     using: 'Using recipe {name}'
     loaded: 'Used recipe {name}'
@@ -333,7 +335,9 @@ chat:
     disabled: This recipe is turned off.
     unknown: No recipe has this name.
     refused: The recipe could not start.
-  invoked-skill:
+  command-menu:
+    label: Recipes
+  invoked-recipe:
     steps: 'Used recipe {name}'
     background: 'Handed to recipe {name}'
     decision: 'Used recipe {name}'
@@ -772,3 +776,19 @@ announcements:
   empty: No announcements right now.
   error: Could not load announcements.
   retry: Try again
+about:
+  build: Application build information
+  version: Version
+  branch: Branch
+  commit: Commit
+  built-on: Built on
+  links: About
+  home: Home
+  documentation: Documentation
+journal-preview:
+  download: Download image
+  close: Close
+  save: Save to computer
+godot:
+  title: Godot Stage (Experimental)
+  running: Godot Stage (experimental) is running...

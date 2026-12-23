@@ -134,6 +134,10 @@ The service approval rules apply separately.
 - `computer_act`
 - `computer_verify`
 
+`computer_observe` can add one `Hint:` line based on the screenshot and the first 40 listed targets.
+It flags missing evidence, stale targets, or separate controls with the same label and role.
+The hint does not trigger another observation. Neither the hint nor its absence grants permission to act.
+
 On Wayland, observation returns grounding text and a display screenshot when capture succeeds. It does not enumerate native windows.
 When capture fails and Chrome data is unavailable, observation returns the capture error.
 If the screenshot times out, observation can still return Chrome data. If the caller cancels, the service discards the observation.
@@ -210,6 +214,18 @@ PTY sessions require `node-pty`. The tools stay in the catalog if it fails to lo
 - `browser_dom_get_computed_styles`
 - `browser_dom_trigger_event`
 
+For a DOM action that changes a page, the service asks the extension to identify the target tab.
+It checks that tab and sends the action to the same tab ID.
+If the extension cannot identify the tab, the service refuses the action.
+
+Before a click on an observed browser element, the service checks the tab again for DOM dispatch.
+If the tab closes or its URL differs from the observed URL, run `computer_observe` again.
+A page can change after the last check.
+
+With `COMPUTER_USE_DENY_WINDOW_TITLES` set, the service rejects a missing or denied target title.
+Without an extension connection, a CDP observation uses native input instead of an extension tab.
+Before native input, the service checks the foreground window title again.
+
 ### Chrome interaction via CDP (Chrome DevTools Protocol)
 
 - `browser_cdp_connect`
@@ -242,6 +258,10 @@ The tool result and its audit record share the same execution outcome.
 Read these markers in `desktop_get_session_trace` or `terminal_get_state`.
 Restart only restores audit status.
 
+`desktop_get_session_trace` adds `atEvent` to each entry from the current process.
+Its `authorization`, `dispatch`, and `result` fields describe only that event.
+For example, `not_dispatched` at the time of a request does not rule out a later dispatch.
+The entry does not prove task completion or authorize a retry.
 
 - `desktop_list_pending_actions`
 - `desktop_approve_pending_action`
@@ -326,6 +346,49 @@ An unavailable foreground observation returns an error.
 On `linux-x11`, this check leaves runner taint in place.
 Use `computer_observe` to receive current screen pixels and refresh the screenshot for action preflight.
 
+### Run the recovery demo
+
+From the repository root, start the loopback preview:
+
+```sh
+pnpm -F @proj-airi/computer-use-mcp demo:task-recovery --preview
+```
+
+The preview uses the first language in the browser preferences.
+For Simplified Chinese, select `zh-CN` or `zh-Hans`. Other languages use English.
+After a language change, reload the page. This does not repeat the export.
+
+1. Open the address printed in the terminal. Two of three drawings show verified.
+2. Reconnect. The demo reads C once and leaves the export count at three.
+3. Edit the C source. Its verification becomes stale.
+4. End the session. No current proof remains. Press Ctrl+C to stop the preview server.
+
+Run the command without `--preview` for the JSON trace. Compare it with [the acceptance fixture](fixtures/drawing-export-recovery.json).
+Run `pnpm -F @proj-airi/computer-use-mcp check:task-recovery-preview` with Playwright Chromium installed to check the browser flow.
+The browser check also drops a reconnect reply. A state refresh then shows the result without sending the action again.
+If you edit C before reconnecting, the old readback becomes unavailable. A and B stay verified.
+
+The preview uses simulated delivery receipts and private temporary SVG files. It does not control the desktop or read user documents.
+Its counts and SHA-256 digests describe past reads. They do not grant permission to retry or recover a task after restart.
+
+For a separate cross-process check with generated PDF fixtures, run:
+
+```sh
+pnpm -F @proj-airi/computer-use-mcp exec tsx src/bin/demo-pdf-recovery.ts
+```
+
+This check restarts the verifier and reads the fixed PDF slots again.
+
+For an isolated publisher restart test, run:
+
+```sh
+pnpm -F @proj-airi/computer-use-mcp exec tsx src/bin/demo-cold-drawing-recovery.ts
+```
+
+The fixture publisher exits before a fresh process reads the exports. The reader receives only read-only handles.
+The check covers source changes, damaged exports, and invalid checkpoint versions. It never exports again.
+These commands do not exercise an AIRI or Electron restart.
+
 ## Execution lifecycle
 
 Shell execution is not a sandbox.
@@ -334,6 +397,9 @@ It does not freeze referenced scripts or their dependencies.
 A Terminal command is not a persistent interactive shell.
 The Terminal runner and the desktop executor are independent.
 Command exit and output drain are separate lifecycle events.
+If output pipes stay open after a command exits, the runner limits the wait and reports the lifecycle as `unknown`.
+On POSIX, `close()` waits for the pending attempt to stop the process group.
+It does not prove that every child process exited.
 Cancellation does not undo side effects.
 Cancellation also does not prove that dispatch never happened.
 On Windows, termination covers the direct shell process.
@@ -373,8 +439,6 @@ Core:
   - local output directory for screenshots and `audit.jsonl`
 - `COMPUTER_USE_TIMEOUT_MS`
 - `COMPUTER_USE_DEFAULT_CAPTURE_AFTER`
-- `COMPUTER_USE_MAX_OPERATIONS`
-- `COMPUTER_USE_MAX_OPERATION_UNITS`
 - `COMPUTER_USE_MAX_PENDING_ACTIONS`
 
 Host control:

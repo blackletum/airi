@@ -116,6 +116,8 @@ export {
   triggerProfileReload,
 } from './profiles'
 
+export { rawLocalStorage } from './raw-local-storage'
+
 export {
   ConflictingSettingError,
   defineDeviceSetting,
@@ -129,6 +131,7 @@ export {
   profileSettingDefinition,
   type ProfileSettingOptions,
   type SettingDefinition,
+  type SettingEntrySync,
   type SettingsSyncGroup,
   UndeclaredSettingError,
 } from './settings-registry'

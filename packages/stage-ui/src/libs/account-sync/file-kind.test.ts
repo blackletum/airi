@@ -3,6 +3,8 @@ import type { SyncFile } from '@proj-airi/server-sdk-shared/v2'
 import type { AccountFileClient } from './file-client'
 import type { AccountFileAdapter, AccountFileDeletion, AccountFileDirectory, AccountFileStore, AccountFileTransport } from './file-kind'
 
+import { SyncChangeSetSchema } from '@proj-airi/server-sdk-shared/v2'
+import { parse } from 'valibot'
 import { describe, expect, it, vi } from 'vitest'
 
 import { AccountSyncRequestError } from './client'
@@ -157,8 +159,8 @@ describe('createAccountFileSyncKind', () => {
     const { kind, adapter, local, directory } = setup()
     const file = fileOf('background-9', { name: 'Beach' })
 
-    await kind.apply({ chats: [], messages: [], files: [file] }, context)
-    await kind.apply({ chats: [], messages: [], files: [file] }, context)
+    await kind.apply({ chats: [], messages: [], files: [file] }, context, 'page')
+    await kind.apply({ chats: [], messages: [], files: [file] }, context, 'page')
 
     expect(adapter.applyRemote).toHaveBeenCalledOnce()
     expect(local.get('background-9')?.name).toBe('Beach')
@@ -167,11 +169,11 @@ describe('createAccountFileSyncKind', () => {
 
   it('keeps a local rename over a rename of another device, and sends it with the new revision', async () => {
     const { kind, adapter, client, local } = setup()
-    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1', { name: 'Old' })] }, context)
+    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1', { name: 'Old' })] }, context, 'page')
     local.set('background-1', { name: 'Mine' })
     adapter.applyRemote.mockClear()
 
-    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1', { name: 'Theirs', revision: 2 })] }, context)
+    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1', { name: 'Theirs', revision: 2 })] }, context, 'page')
     await kind.push(context)
 
     expect(adapter.applyRemote).not.toHaveBeenCalled()
@@ -180,7 +182,7 @@ describe('createAccountFileSyncKind', () => {
 
   it('deletes a file only for a deletion record of this device', async () => {
     const { kind, client, local, directory, addDeletion, deletions } = setup()
-    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1'), fileOf('background-2')] }, context)
+    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1'), fileOf('background-2')] }, context, 'page')
     local.clear()
     addDeletion('background-1')
 
@@ -194,7 +196,7 @@ describe('createAccountFileSyncKind', () => {
 
   it('keeps a deletion record that conflicts with a change of another device for the next run', async () => {
     const { kind, client, addDeletion, deletions } = setup()
-    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1')] }, context)
+    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1')] }, context, 'page')
     addDeletion('background-1')
     client.remove.mockRejectedValueOnce(new AccountSyncRequestError(409, undefined, 'changed'))
 
@@ -206,7 +208,7 @@ describe('createAccountFileSyncKind', () => {
 
   it('removes a local entry that another device deleted, and only drops the record of a local deletion', async () => {
     const { kind, adapter, addDeletion, deletions } = setup()
-    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1'), fileOf('background-2')] }, context)
+    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1'), fileOf('background-2')] }, context, 'page')
     addDeletion('background-2')
 
     await kind.apply({
@@ -216,7 +218,7 @@ describe('createAccountFileSyncKind', () => {
         fileOf('background-1', { revision: 2, deletedAt: '2026-12-18T01:00:00.000Z' }),
         fileOf('background-2', { revision: 2, deletedAt: '2026-12-18T01:00:00.000Z' }),
       ],
-    }, context)
+    }, context, 'page')
 
     expect(adapter.removeRemote).toHaveBeenCalledOnce()
     expect(adapter.removeRemote).toHaveBeenCalledWith('background-1', 'owner')
@@ -226,7 +228,7 @@ describe('createAccountFileSyncKind', () => {
   it('writes nothing after the account changed', async () => {
     const { kind, adapter, directory } = setup()
 
-    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1')] }, { userId: 'owner', isCurrent: () => false })
+    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1')] }, { userId: 'owner', isCurrent: () => false }, 'page')
 
     expect(adapter.applyRemote).not.toHaveBeenCalled()
     expect(directory().files).toEqual({})
@@ -236,7 +238,7 @@ describe('createAccountFileSyncKind', () => {
 describe('createAccountFileDownloader', () => {
   it('downloads the bytes of a listed file once for two calls, and stores them', async () => {
     const { kind, store, client, adapter, transport } = setup()
-    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1')] }, context)
+    await kind.apply({ chats: [], messages: [], files: [fileOf('background-1')] }, context, 'page')
     const downloader = createAccountFileDownloader({ client, store, adapters: [adapter], transport })
 
     const [first, second] = await Promise.all([
@@ -255,5 +257,20 @@ describe('createAccountFileDownloader', () => {
 
     expect(await downloader.fetchBytes('owner', 'backdrop', 'background-1', () => true)).toBeUndefined()
     expect(client.createDownload).not.toHaveBeenCalled()
+  })
+})
+
+describe('the files of a change set', () => {
+  // A new kind of file reached the feed of a client from before the kind. The client refused the whole page, so its
+  // sync stopped for every kind of data.
+  it('skips a file of a kind that the client does not know, and keeps the known files', () => {
+    const known = fileOf('background-1')
+    const changes = parse(SyncChangeSetSchema, { files: [{ ...fileOf('later-1'), kind: 'a-later-kind' }, known] })
+
+    expect(changes.files).toEqual([known])
+  })
+
+  it('still refuses a file of a known kind with a broken field', () => {
+    expect(() => parse(SyncChangeSetSchema, { files: [{ ...fileOf('background-1'), revision: 'one' }] })).toThrow()
   })
 })

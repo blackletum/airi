@@ -5,7 +5,7 @@ import type { ChatSendOutboxEntry } from '../../database/repos/chat-sessions.rep
 import type { ChatWsClient, CloudChatMapper } from '../../libs/chat-sync'
 import type { ChatSessionChange, ChatSyncHost } from '../../libs/chat-sync/sync-kind'
 import type { TaskContextOwner } from '../../libs/task-context-storage'
-import type { ChatHistoryItem, ChatPartWake } from '../../types/chat'
+import type { ChatHistoryItem } from '../../types/chat'
 import type { ChatSessionImportOrigin, ChatSessionMeta, ChatSessionRecord, ChatSessionsExport, ChatSessionsIndex, ChatSessionTask, StoredVoiceInterruption } from '../../types/chat-session'
 
 import { errorMessageFrom } from '@moeru/std'
@@ -485,24 +485,41 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   /**
    * Stores what a card wrote back to one part of a stored reply. `partId` names the part as the bubble reads it: the id
    * of a part slice, or `slice:<index>` for a stored shape of today. The questions of today keep the state as their
-   * answers. It ignores a reply that the session no longer has, and a part that holds no state.
+   * answers. `ended` marks the part as ended.
    *
-   * `life` marks the part as ended, or sets or removes (null) the wake that its card asked for.
+   * A write of the card runtime names its version `chain.rev` and the version `chain.after` that its event read. The part
+   * takes it only on that version, so an older write never lands after a newer one.
+   *
+   * Resolves to `stored` after durable storage, also of a write that landed in memory before, to `stale` when the part is on another
+   * version, to `gone` when the session, the reply, or the part is not there, and to `unloaded` when the messages of a
+   * known session are not read yet, so the caller can try again.
    */
-  async function storePartState(sessionId: string, messageId: string, partId: string, state: unknown, text: string, life?: { ended?: true, wake?: ChatPartWake | null }) {
+  async function storePartState(sessionId: string, messageId: string, partId: string, state: unknown, text: string, ended?: true, chain?: { rev: string, after?: string }): Promise<'stored' | 'stale' | 'gone' | 'unloaded'> {
+    if (!sessionMetas.value[sessionId])
+      return 'gone'
     const messages = sessionMessages.value[sessionId]
-    const index = messages?.findIndex(message => message.id === messageId) ?? -1
-    const message = messages?.[index]
-    if (!messages || message?.role !== 'assistant' || !message.slices)
-      return
+    if (!messages)
+      return 'unloaded'
+    const index = messages.findIndex(message => message.id === messageId)
+    const message = messages[index]
+    if (message?.role !== 'assistant' || !message.slices)
+      return 'gone'
     const position = partId.startsWith('slice:') ? Number(partId.slice('slice:'.length)) : -1
+    const part = message.slices.find(slice => slice.type === 'part' && slice.id === partId)
+    if (chain && part?.type === 'part') {
+      // The write is in memory already, and its save can have failed, so it saves again before it counts as stored.
+      if (part.rev === chain.rev) {
+        await persistSession(sessionId)
+        return 'stored'
+      }
+      if (part.rev !== chain.after)
+        return 'stale'
+    }
     let changed = false
     const slices = toRaw(message.slices).map((slice, sliceIndex) => {
       if (slice.type === 'part' && slice.id === partId) {
         changed = true
-        const { wake: storedWake, ...rest } = toRaw(slice)
-        const wake = life?.wake === undefined ? storedWake : life.wake ?? undefined
-        return { ...rest, state, text, ...(life?.ended ? { ended: true as const } : {}), ...(wake ? { wake } : {}) }
+        return { ...toRaw(slice), state, text, ...(ended ? { ended: true as const } : {}), ...(chain ? { rev: chain.rev } : {}) }
       }
       if (slice.type === 'choices' && sliceIndex === position && Array.isArray(state) && state.every(answer => typeof answer === 'string')) {
         changed = true
@@ -511,10 +528,11 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       return slice
     })
     if (!changed)
-      return
+      return 'gone'
     // Spreading a reactive message copies its nested arrays as proxies, which `structuredClone` rejects later.
     replaceSessionMessages(sessionId, toRaw(messages).with(index, { ...toRaw(message), slices }), { persist: false })
     await persistSession(sessionId)
+    return 'stored'
   }
 
   /**
@@ -803,13 +821,6 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     if (options?.selectInWindow ?? options?.setActive !== false)
       activeSessionId.value = sessionId
 
-    captureAnalyticsEvent('conversation_created', {
-      conversation_id: sessionId,
-      source: options?.messages?.length ? 'fork' : 'new_session',
-      character_id: characterId,
-      cloud_synced: cloudAccountId !== null && chatSyncEnabled.value,
-    })
-
     // Fire-and-forget cloud reconcile so the freshly-minted session gets a
     // `cloudChatId` (POST /api/v1/chats) before the user types into it.
     // Reentrant: `reconcileCloudSessions` itself guards on `cloudReconcileTask`
@@ -950,6 +961,18 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   }
 
   /**
+   * The conversation that a character opens without a choice of the user: its index session while that one opens by
+   * default, else its first one that does.
+   */
+  function defaultSessionOf(characterId: string) {
+    const characterIndex = getCharacterIndex(characterId)
+    if (!characterIndex)
+      return undefined
+    return [characterIndex.activeSessionId, ...Object.keys(characterIndex.sessions)]
+      .find(sessionId => opensByDefault(sessionMetas.value[sessionId]))
+  }
+
+  /**
    * Archives or restores conversations. An archived conversation leaves the conversation list and loses its pin.
    *
    * A character does not open an archived conversation on its own. When the conversation that a character opens is
@@ -973,7 +996,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       if (!characterIndex)
         continue
       if (archived && sessionMetas.value[characterIndex.activeSessionId]?.archivedAt !== undefined) {
-        const fallbackId = Object.keys(characterIndex.sessions).find(sessionId => opensByDefault(sessionMetas.value[sessionId]))
+        const fallbackId = defaultSessionOf(characterId)
         if (fallbackId) {
           characterIndex.activeSessionId = fallbackId
           await persistIndex()
@@ -1059,8 +1082,9 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   /**
    * Permanently removes sessions locally and tombstones their cloud identities.
    *
-   * Each affected character gets a new selection only after all removals. A
+   * A character whose index session is removed gets another one only after all removals. A
    * batch never loads or creates a session that a later id in it removes.
+   * A window that shows a removed session moves to the index session.
    * Cloud failures are logged but do not restore the local sessions. A
    * tombstone prevents the next reconcile from importing them again.
    *
@@ -1172,9 +1196,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
 
     for (const [characterId, wasActive] of affectedCharacters) {
       const characterIndex = index.value?.characters[characterId]
-      const fallbackId = characterIndex
-        ? Object.keys(characterIndex.sessions).find(id => opensByDefault(sessionMetas.value[id]))
-        : undefined
+      const fallbackId = defaultSessionOf(characterId)
 
       // Persisted character fallback is shared, but live selection is local to
       // the window that was displaying the deleted session.
@@ -2698,9 +2720,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     const characterId = lastActiveSessionMeta?.sessionId === sessionId
       ? lastActiveSessionMeta.characterId
       : getCurrentCharacterId()
-    const fallbackSessionId = metas
-      .find(candidate => candidate.characterId === characterId && opensByDefault(candidate))
-      ?.sessionId
+    const fallbackSessionId = defaultSessionOf(characterId)
 
     if (fallbackSessionId) {
       void setActiveSession(fallbackSessionId)

@@ -8,7 +8,7 @@ import type { ChatSendFlight } from '../composables/chat-send-flight'
 import type { ChatHistoryReplyPayload } from '../reply'
 import type { ChatToolCallRendererRegistry, ChatToolCallWidgetRegistry } from './tool-call-renderer'
 
-import { useNow } from '@vueuse/core'
+import { useIntervalFn, useNow } from '@vueuse/core'
 import { Virtualizer } from 'virtua/vue'
 import { computed, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -84,6 +84,8 @@ const props = withDefaults(defineProps<{
   toolCallWidgets?: ChatToolCallWidgetRegistry
   /** What an app shows under a group of tool calls. Each assistant message passes it on. */
   toolCallAddon?: Component
+  /** Conversation id of the shown messages, forwarded to tool card generation. */
+  sessionId?: string
   /**
    * `true` shows the messages without the actions that change the conversation: reply, retry, delete, and the rerun of
    * a tool call. Copy stays. An archived conversation is read-only until the user restores it.
@@ -129,7 +131,7 @@ const { scrollToTail, cancelScrollToTail } = useVirtualizerScroll({
 })
 
 const { t } = useI18n()
-const now = useNow({ interval: 60_000 })
+const now = useNow({ scheduler: cb => useIntervalFn(cb, 60_000) })
 const labels = computed(() => ({
   assistant: props.assistantLabel ?? t('stage.chat.message.character-name.airi'),
   user: props.userLabel ?? t('stage.chat.message.character-name.you'),
@@ -231,6 +233,7 @@ useChatHistoryScroll({
   items: renderedItems,
   messages: renderMessages,
   getKey: getChatHistoryItemKey,
+  isOwn: message => message.role === 'user' && !message.notice,
   scrollToTail,
   cancelScrollToTail,
   tailInset,
@@ -241,6 +244,7 @@ useChatHistoryScroll({
 useChatHistoryTopFade({
   container: chatHistoryRef,
   fadeRatio: topFadeRatio,
+  fadePixels: computed(() => props.headInset),
 })
 
 function emitCopyMessage(message: ChatHistoryItem, index: number) {
@@ -383,6 +387,7 @@ function emitToolCallRerun(
               :tool-call-renderers="toolCallRenderers"
               :tool-call-widgets="toolCallWidgets"
               :tool-call-addon="toolCallAddon"
+              :session-id="sessionId"
               :can-delete="!readonly"
               :can-rerun="!readonly"
               @copy="emitCopyMessage(message, index)"

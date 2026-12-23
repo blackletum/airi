@@ -4,8 +4,8 @@ import type { ApprovalGrantDetails, ApprovalGrantMode, ApprovalGrantScope, AutoG
 
 import { errorMessageFrom } from '@moeru/std'
 import { useElectronEventaInvoke } from '@proj-airi/electron-vueuse'
+import { defineDeviceSetting, useDeviceSetting } from '@proj-airi/stage-shared/storage'
 import { useAnalytics } from '@proj-airi/stage-ui/composables/use-analytics'
-import { useLocalStorage } from '@vueuse/core'
 import { millisecondsInMinute } from 'date-fns/constants'
 import { computed, onScopeDispose, ref, shallowRef, toValue, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -13,6 +13,9 @@ import { useI18n } from 'vue-i18n'
 import * as v from 'valibot'
 
 import { sessionApprovalGrant, sessionApprovalGrantDetails, sessionApprovalGrantPreview, turboLaneSchema } from '../../shared/eventa/terminal-approval'
+
+// The settings that this module reads and writes.
+defineDeviceSetting('chat', 'approval-consents')
 
 /** A wider mode that the owner agreed to. */
 export interface ApprovalConsentMode {
@@ -28,19 +31,11 @@ export interface ApprovalConsent extends ApprovalConsentMode {
 
 const LANES = ['terminal', 'computer_use'] as const
 
-/** The message of the chat menu for each reason that a mode cannot start. */
-const REFUSALS: Record<AutoGrantUnavailableReason, { messageKey: string }> = {
-  workspace_unavailable: { messageKey: 'tamagotchi.stage.chat-window.computer-tools.approval-command-auto-unavailable' },
-  foreground_unavailable: { messageKey: 'tamagotchi.stage.chat-window.computer-tools.approval-computer-use-auto-foreground-unavailable' },
-  foreground_denied: { messageKey: 'tamagotchi.stage.chat-window.computer-tools.approval-computer-use-auto-foreground-denied' },
-  consent_stale: { messageKey: 'tamagotchi.stage.chat-window.computer-tools.approval-consent-stale' },
-}
-
 const rememberedSchema = v.array(v.strictObject({ lane: turboLaneSchema, mode: v.picklist(['auto', 'full']) }))
 
 /** The modes that the owner turned on with Remember, on this device. The chat menu skips their note. */
 export function useRememberedApprovalConsents() {
-  const stored = useLocalStorage<unknown>('ui/chat/settings/approval-consents', [])
+  const stored = useDeviceSetting<unknown>('chat.approval-consents', [])
   const remembered = computed<ApprovalConsentMode[]>(() => {
     const parsed = v.safeParse(rememberedSchema, stored.value)
     return parsed.success ? parsed.output : []
@@ -121,6 +116,13 @@ export function useAutoExpiryClock(expiries: () => number[], onExpired: () => vo
  */
 export function useSessionApproval(sessionId: MaybeRefOrGetter<string | undefined>) {
   const { t } = useI18n()
+  /** The message of the chat menu for each reason that a mode cannot start. */
+  const refusals: Record<AutoGrantUnavailableReason, () => string> = {
+    workspace_unavailable: () => t('tamagotchi.stage.chat-window.computer-tools.approval-command-auto-unavailable'),
+    foreground_unavailable: () => t('tamagotchi.stage.chat-window.computer-tools.approval-computer-use-auto-foreground-unavailable'),
+    foreground_denied: () => t('tamagotchi.stage.chat-window.computer-tools.approval-computer-use-auto-foreground-denied'),
+    consent_stale: () => t('tamagotchi.stage.chat-window.computer-tools.approval-consent-stale'),
+  }
   const { trackSettingsChanged } = useAnalytics()
   const grants = useApprovalGrants()
   const consents = useRememberedApprovalConsents()
@@ -175,7 +177,7 @@ export function useSessionApproval(sessionId: MaybeRefOrGetter<string | undefine
     try {
       const refusal = await grants.grant(id, lane, mode, token)
       if (refusal)
-        error.value = t(REFUSALS[refusal].messageKey)
+        error.value = refusals[refusal]()
       accepted = !refusal
     }
     catch (failure) {
@@ -218,7 +220,7 @@ export function useSessionApproval(sessionId: MaybeRefOrGetter<string | undefine
       // The open note stays until the next one is ready, so one closes and the other opens in the same frame.
       const note = await grants.preview(id, lane, mode)
       if (note && 'refusal' in note)
-        error.value = t(REFUSALS[note.refusal].messageKey)
+        error.value = refusals[note.refusal]()
       if (!note || 'refusal' in note || id !== toValue(sessionId)) {
         consent.value = undefined
         return

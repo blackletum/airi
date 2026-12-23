@@ -242,15 +242,25 @@ export const useVoiceStore = defineStore('voice', () => {
       getSpeechBusContext().emit(voiceTurnsChanged, activeTurns.value.map(turn => ({ ...turn })))
   }
 
-  function getResponse(turn: TurnRef) {
+  /**
+   * Returns the voice reply of a turn, and opens it on the first call.
+   * A reply to the owner stops the older replies of its session. A notice reply plays after them.
+   */
+  function getResponse(turn: TurnRef, options: { notice?: boolean, recorded?: boolean } = {}) {
     const key = turnKey(turn)
     const existing = responses.get(key)
     if (existing)
       return existing
 
+    // A newer message of the owner makes an older reply of the session stale, so that reply stops.
+    // A notice, for example about finished background work, does not answer the owner, so it waits instead.
+    const older = [...responses.values()]
+      .filter(other => !other.response.closed && other.response.turn.sessionId === turn.sessionId)
+      .map(other => other.response.turn)
+
     let response: VoiceResponse
     try {
-      response = controller.openResponse(turn)
+      response = controller.openResponse(turn, { ...(options.notice ? { after: older } : {}), ...(options.recorded === false ? { recorded: false } : {}) })
     }
     catch (error) {
       endSpeechTrace(key)
@@ -261,11 +271,16 @@ export const useVoiceStore = defineStore('voice', () => {
     responses.set(key, entry)
     response.signal.addEventListener('abort', () => {
       streamingControl.cancelTurn(turn.turnId)
-      void chat.cancelTurn(turn).catch(report)
+      // A response that no chat turn holds has nothing to cancel in the chat.
+      if (options.recorded !== false)
+        void chat.cancelTurn(turn).catch(report)
       // A cancelled response still fades its playback. finish() shares that drain, so playback spans end first.
       void response.finish().catch(report).finally(() => endSpeechTrace(key))
       updateActiveTurns()
     }, { once: true })
+
+    if (older.length && !options.notice)
+      void interrupt(older, 'newer-turn').done.catch(report)
 
     updateActiveTurns()
     return entry
@@ -276,8 +291,12 @@ export const useVoiceStore = defineStore('voice', () => {
     speechTraces.delete(key)
   }
 
-  function startResponse(turn: TurnRef) {
-    const entry = getResponse(turn)
+  /**
+   * Starts the speech of a turn. `notice` plays it after the replies that the session plays now. `recorded: false` marks
+   * a response that no chat turn holds, for example the line of a card, so its interruption only stops the playback.
+   */
+  function startResponse(turn: TurnRef, options: { notice?: boolean, recorded?: boolean } = {}) {
+    const entry = getResponse(turn, options)
     entry.speech ??= entry.response.openSpeech({ purpose: 'answer' })
   }
 
@@ -580,6 +599,8 @@ export const useVoiceStore = defineStore('voice', () => {
 
     detectorOptions = options
     const model = new SileroVad()
+    // Inputs while the host listens share one transcription provider, so a local model loads once and now.
+    const releaseTranscription = hearing.holdTranscriptionProvider()
     // The built-in KWS detection runs unless the host supplies its own adapter.
     // It returns no wake until the device catalog has an active pronunciation and the model is ready.
     const wakeWords = options.detectWakeWord ? undefined : wakeWordDetection.start({ resolveTarget: resolveWakeTarget, onError: report })
@@ -625,6 +646,7 @@ export const useVoiceStore = defineStore('voice', () => {
         plugin.setup(scope)
         scope.onDispose(() => {
           wakeWords?.stop()
+          releaseTranscription()
           return model.close()
         })
         return undefined
